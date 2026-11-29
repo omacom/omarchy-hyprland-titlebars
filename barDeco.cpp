@@ -909,9 +909,12 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
   // A hairline between the bar and the window, like the ones Omarchy's own
   // apps draw between their parts: a device pixel per whole step of scale, in
   // the title's color, faint, so it follows the theme. It sits at the bottom
-  // of the bar, and the bar's contents are centered in what is above it.
+  // of the bar, and the bar's contents are centered in what is above it. The
+  // window meets the bar on the nearest device row; a border between them
+  // covers the row it starts in, so the line stays above that.
   if (g_pOmarchyFloatingGlobalState->config.barSeparator->value()) {
-    const double BOTTOM = std::round((DECOBOX.y + DECOBOX.h - pMonitor->m_position.y + PWINDOW->presentation().floatingOffset().y) * pMonitor->m_scale);
+    const double EDGE   = (DECOBOX.y + DECOBOX.h - pMonitor->m_position.y + PWINDOW->presentation().floatingOffset().y) * pMonitor->m_scale;
+    const double BOTTOM = PRECEDENCE ? std::round(EDGE) : std::floor(EDGE);
     const double LINE   = std::max(1.0, std::floor(pMonitor->m_scale + 0.001));
     textBox.h           = std::max(1.0, BOTTOM - LINE - textBox.y);
 
@@ -969,6 +972,7 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
 
   // dynamic updates change the extents
   if (m_iLastHeight != HEIGHT) {
+    g_pDecorationPositioner->repositionDeco(this);
     PWINDOW->layoutTarget()->recalc();
     m_iLastHeight = HEIGHT;
   }

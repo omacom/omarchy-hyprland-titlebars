@@ -183,6 +183,57 @@ end
     assert not ctl('configerrors').strip(), ctl('configerrors')
     capture('floating')
 
+    # The hairline under the bar is a device pixel per whole step of scale,
+    # in a color between the bar's and the title's, and the bar above it keeps
+    # all of bar_height. Turned off, it leaves no row behind.
+    def bar_rows(name):
+      window = client()
+      monitor = json.loads(ctl('monitors', '-j'))[0]
+      shot = scratch / f'{name}.ppm'
+      subprocess.run(['grim', '-t', 'ppm', '-o', monitor['name'], str(shot)], env=env, check=True)
+      _, size, _, pixels = shot.read_bytes().split(b'\n', 3)
+      width = int(size.split()[0])
+      scale = monitor['scale']
+      x = round((window['at'][0] - monitor['x'] + window['size'][0] / 2) * scale)
+      top = round((window['at'][1] - monitor['y'] - 45) * scale)
+      runs = []
+      for y in range(top, round((window['at'][1] - monitor['y'] + 10) * scale)):
+        color = tuple(pixels[(y * width + x) * 3:(y * width + x) * 3 + 3])
+        if runs and runs[-1][0] == color:
+          runs[-1][1] += 1
+        else:
+          runs.append([color, 1])
+      bar = next(i for i, run in enumerate(runs) if run[0] == (0x24, 0x28, 0x3b))
+      return scale, runs[bar][1], runs[bar + 1:]
+
+    monitor = json.loads(ctl('monitors', '-j'))[0]['name']
+    for scale in (1, 1.25, 2):
+      ctl('eval', f'hl.monitor({{ output = "{monitor}", mode = "1280x800@60", position = "0x0", scale = {scale} }})')
+      ctl('dispatch', 'hl.dsp.window.resize({ x = 400, y = 200 })')
+      ctl('dispatch', 'hl.dsp.window.center()')
+      for precedence, separator in [(p, s) for p in ('false', 'true') for s in ('true', 'false')]:
+        ctl('eval', f'hl.config({{ plugin = {{ hyprbars = {{ bar_separator = {separator}, bar_precedence_over_border = {precedence} }} }} }})')
+        # The bar gives back or takes its row on the frame after the change.
+        for _ in range(20):
+          time.sleep(.15)
+          shown, bar, below = bar_rows(f'separator-{scale}-{precedence}-{separator}')
+          if abs(bar - 30 * scale) <= 1:
+            break
+        assert shown == scale, (shown, scale)
+        assert abs(bar - 30 * scale) <= 1, (scale, precedence, separator, bar)
+        line = below[0]
+        faint = all(bar_c < c < text_c for c, bar_c, text_c in zip(line[0], (0x24, 0x28, 0x3b), (0xc0, 0xca, 0xf5)))
+        if separator == 'true':
+          assert faint and line[1] == max(1, int(scale)), (scale, precedence, line)
+        else:
+          assert not faint, (scale, precedence, line)
+    ctl('eval', f'hl.monitor({{ output = "{monitor}", mode = "1280x800@60", position = "0x0", scale = 1 }})')
+    ctl('eval', 'hl.config({ plugin = { hyprbars = { bar_separator = true, bar_precedence_over_border = false } } })')
+    ctl('dispatch', 'hl.dsp.window.resize({ x = 600, y = 400 })')
+    ctl('dispatch', 'hl.dsp.window.center()')
+    time.sleep(.3)
+    print('PASS: a hairline separates the bar from the window at every scale and border placement, and leaves no room when it is off', flush=True)
+
     # no_bar = "csd" keeps the bar from a window that decorates itself and
     # leaves it on one that asks the compositor to. A maximized window starts
     # under its bar, or at the top without one.
