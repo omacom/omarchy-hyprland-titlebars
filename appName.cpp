@@ -179,6 +179,10 @@ namespace {
   }
 }
 
+void omarchyAppCacheInvalidate() {
+  g_loaded = false;
+}
+
 std::string omarchyAppName(const std::string& windowClass) {
   if (windowClass.empty())
     return "";
@@ -207,6 +211,17 @@ std::string omarchyAppIcon(const std::string& windowClass) {
   // A window no entry claims may still have an icon named after its class.
   if (file.empty())
     file = iconFile(windowClass);
+  // An org.omarchy.<name> TUI may match its own desktop entry or icon (e.g.
+  // nvim); Omarchy's own windows fall back to the omarchy icon.
+  if (file.empty() && windowClass.starts_with("org.omarchy.")) {
+    const auto suffix = windowClass.substr(12);
+    const auto sub    = entryFor(suffix);
+    file              = iconFile(sub ? sub->icon : suffix);
+    if (file.empty())
+      file = iconFile("omarchy");
+  } else if (file.empty() && lower(windowClass) == "omarchy") {
+    file = iconFile("omarchy");
+  }
 
   g_resolvedIcons[windowClass] = file;
   return file;

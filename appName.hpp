@@ -8,5 +8,10 @@ std::string omarchyAppName(const std::string& windowClass);
 
 // The icon file of the desktop entry that claims a window class, or of an icon
 // named after the class when no entry does, as the Omarchy shell's dock and
-// menu find it. Empty when there is none.
+// menu find it. Unclaimed Omarchy windows fall back to the Omarchy icon.
+// Empty when there is none.
 std::string omarchyAppIcon(const std::string& windowClass);
+
+// Drops the cached desktop entries and resolved icon paths so the next lookup
+// picks up icon set or entry changes after a config reload.
+void omarchyAppCacheInvalidate();
