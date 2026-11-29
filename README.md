@@ -58,6 +58,19 @@ The value is an icon name or an absolute path, as `Icon` is. When it names nothi
 
 A titlebar sits over the window's top border, and Hyprland measures the band it resizes from out of the window's content, so that band lands under the titlebar, where a press drags the window instead. With `general:resize_on_border` on, the titlebar takes over the top edge itself: a press in the band from the titlebar's top 4 pixels out over the border and `general:extend_border_grab_area` resizes the window from its top, or from a top corner past either end. Hyprland doesn't point that band out either, so the titlebar shows the resize cursor over it.
 
+## Drawn button icons
+
+A button's `icon` is text, drawn in whichever font has the glyph, so a row of them never quite shares a box, a baseline or a stroke. A button may name a `shape` instead, which the plugin draws itself: `minimize`, `maximize`, `tile` or `close`.
+
+```lua
+hl.plugin.hyprbars.add_button({
+  bg_color = "rgb(24283b)", fg_color = "rgb(c0caf5)", size = 20, icon = "□", shape = "maximize",
+  action = [[hyprctl dispatch 'hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle", window = "address:%WINDOW%" })']],
+})
+```
+
+The shapes share one frame, half the button's size, and one stroke, a twentieth of it, laid out in whole physical pixels at every monitor scale. `tile` is the `maximize` square split into a master pane and a stack of two. `icon` stays required: it is what a shape this build doesn't know falls back to, and what an older build shows.
+
 ## Button hover
 
 A button under the pointer is highlighted in its own icon color at low opacity, so the effect follows any theme without a setting of its own.

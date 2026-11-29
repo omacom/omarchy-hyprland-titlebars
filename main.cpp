@@ -70,7 +70,7 @@ static void onUpdateWindowRules(PHLWINDOW window) {
 
 int newOmarchyFloatingLuaButton(lua_State *L) {
   if (!lua_istable(L, 1))
-    return Config::Lua::Bindings::Internal::configError(L, "add_button: expected a table { bg_color, fg_color, size, icon, action }");
+    return Config::Lua::Bindings::Internal::configError(L, "add_button: expected a table { bg_color, fg_color, size, icon, shape, action }");
 
   SOmarchyFloatingHyprButton button;
 
@@ -121,6 +121,18 @@ int newOmarchyFloatingLuaButton(lua_State *L) {
       return Config::Lua::Bindings::Internal::configError(L, "add_button: icon must be a string");
 
     button.icon = lua_tostring(L, -1);
+  }
+
+  {
+    Hyprutils::Utils::CScopeGuard x([L] { lua_pop(L, 1); });
+
+    lua_getfield(L, 1, "shape");
+
+    if (!lua_isnil(L, -1) && !lua_isstring(L, -1))
+      return Config::Lua::Bindings::Internal::configError(L, "add_button: shape must be a string");
+
+    if (lua_isstring(L, -1))
+      button.shape = lua_tostring(L, -1);
   }
 
   {

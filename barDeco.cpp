@@ -547,6 +547,63 @@ SP<Render::ITexture> COmarchyFloatingHyprBar::iconTexture(const float scale) {
   return slot->second;
 }
 
+// Draws a button's icon when its shape is one the plugin knows, and nothing
+// otherwise, which leaves the button to its icon text. Glyphs come from
+// whichever font has them, so a set of them never quite shares a box, a
+// baseline or a stroke. Drawn, they all sit in one frame with one stroke, laid
+// out in whole physical pixels: a tenth of the button for the stroke, half of
+// it for the frame.
+static SP<Render::ITexture> drawButtonShape(const std::string &shape, const CHyprColor &color, const float buttonSize, const float scale) {
+  const bool MINIMIZE = shape == "minimize", MAXIMIZE = shape == "maximize", TILE = shape == "tile", CLOSE = shape == "close";
+  if (!MINIMIZE && !MAXIMIZE && !TILE && !CLOSE)
+    return nullptr;
+
+  const int SIZE   = std::max(1, static_cast<int>(std::round(buttonSize * scale)));
+  const int STROKE = std::max(1, static_cast<int>(std::round(buttonSize * scale / 20.0)));
+  int       frame  = std::max(STROKE * 3, static_cast<int>(std::round(buttonSize * scale / 2.0)));
+  // The lines through the middle only land on whole pixels in a frame as odd
+  // or as even as the stroke.
+  if ((frame - STROKE) % 2 != 0)
+    frame++;
+  const double ORIGIN = std::floor((SIZE - frame) / 2.0);
+  const double MIDDLE = ORIGIN + frame / 2.0;
+
+  const auto SURFACE = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, SIZE, SIZE);
+  const auto CAIRO   = cairo_create(SURFACE);
+  cairo_set_source_rgba(CAIRO, color.r, color.g, color.b, color.a);
+  cairo_set_line_width(CAIRO, STROKE);
+
+  if (MINIMIZE) {
+    cairo_rectangle(CAIRO, ORIGIN, MIDDLE - STROKE / 2.0, frame, STROKE);
+    cairo_fill(CAIRO);
+  } else if (CLOSE) {
+    // Diagonals reach further than a square's sides look to, so the cross is
+    // drawn a stroke short of the frame all round.
+    const double FROM = ORIGIN + STROKE, TO = ORIGIN + frame - STROKE;
+    cairo_set_line_cap(CAIRO, CAIRO_LINE_CAP_SQUARE);
+    cairo_move_to(CAIRO, FROM, FROM);
+    cairo_line_to(CAIRO, TO, TO);
+    cairo_move_to(CAIRO, TO, FROM);
+    cairo_line_to(CAIRO, FROM, TO);
+    cairo_stroke(CAIRO);
+  } else {
+    cairo_rectangle(CAIRO, ORIGIN + STROKE / 2.0, ORIGIN + STROKE / 2.0, frame - STROKE, frame - STROKE);
+    cairo_stroke(CAIRO);
+    if (TILE) {
+      // A master pane on the left and two stacked on the right.
+      cairo_rectangle(CAIRO, MIDDLE - STROKE / 2.0, ORIGIN, STROKE, frame);
+      cairo_rectangle(CAIRO, MIDDLE, MIDDLE - STROKE / 2.0, frame / 2.0, STROKE);
+      cairo_fill(CAIRO);
+    }
+  }
+
+  cairo_destroy(CAIRO);
+  cairo_surface_flush(SURFACE);
+  const auto TEXTURE = g_pHyprRenderer->createTexture(SURFACE);
+  cairo_surface_destroy(SURFACE);
+  return TEXTURE;
+}
+
 size_t COmarchyFloatingHyprBar::getVisibleButtonCount(Config::INTEGER barButtonPadding, Config::INTEGER barPadding, const Vector2D &bufferSize,
                                                       const float scale) {
   float availableSpace = bufferSize.x - barPadding * scale * 2;
@@ -648,11 +705,13 @@ void COmarchyFloatingHyprBar::renderBarButtonsText(Render::CRenderContext &ctx, 
     noScaleOffset += BARBUTTONPADDING + button.size;
 
     auto &iconTex = button.iconTex[static_cast<int>(std::round(scale * 100))];
-    if ((!iconTex || iconTex->m_texID == 0) && !button.icon.empty()) {
+    if ((!iconTex || iconTex->m_texID == 0) && (!button.icon.empty() || !button.shape.empty())) {
       // render icon
       auto fgcol = button.userfg ? button.fgcol : (button.bgcol.r + button.bgcol.g + button.bgcol.b < 1) ? CHyprColor(0xFFFFFFFF) : CHyprColor(0xFF000000);
 
-      iconTex = g_pHyprRenderer->renderText(button.icon, fgcol, std::round(button.size * 0.62 * scale), false, "sans", scaledButtonSize);
+      iconTex = drawButtonShape(button.shape, fgcol, button.size, scale);
+      if (!iconTex && !button.icon.empty())
+        iconTex = g_pHyprRenderer->renderText(button.icon, fgcol, std::round(button.size * 0.62 * scale), false, "sans", scaledButtonSize);
     }
 
     if (!iconTex || iconTex->m_texID == 0)

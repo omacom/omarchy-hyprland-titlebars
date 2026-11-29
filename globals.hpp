@@ -19,6 +19,8 @@ struct SOmarchyFloatingHyprButton {
   CHyprColor bgcol = CHyprColor(0, 0, 0, 0);
   float size = 10;
   std::string icon = "";
+  // Names an icon the plugin draws itself, in place of the icon text.
+  std::string shape = "";
   // Icon textures keyed by monitor scale x100: a window can be drawn on
   // monitors of different scales in the same frame.
   std::map<int, SP<Render::ITexture>> iconTex;
