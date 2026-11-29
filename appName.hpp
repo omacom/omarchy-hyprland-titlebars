@@ -3,7 +3,8 @@
 #include <string>
 
 // The Name of the desktop entry whose StartupWMClass, or else whose file name,
-// matches a window class. Empty when no entry claims the class.
+// matches a window class, or failing both, of the web app entry whose window is
+// on the same host as a web app's. Empty when no entry claims the class.
 std::string omarchyAppName(const std::string& windowClass);
 
 // The icon file of the desktop entry that claims a window class, or of an icon

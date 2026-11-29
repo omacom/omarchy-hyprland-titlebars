@@ -173,7 +173,11 @@ namespace {
     }
   }
 
-  // The entry whose StartupWMClass, or else whose file name, is the class.
+  // The entry whose StartupWMClass, or else whose file name, is the class. A
+  // web app's window is named after the address it opened at, and its entry
+  // names only the window the app starts at, so one opened further into the
+  // app (chrome-app.hey.com__messages_new-Default) goes to the entry whose own
+  // window is on the same host.
   const SEntry* entryFor(const std::string& windowClass) {
     for (const auto& entry : g_entries) {
       if (entry.wmClass == windowClass)
@@ -183,6 +187,13 @@ namespace {
     for (const auto& entry : g_entries) {
       if (lower(entry.id) == wanted)
         return &entry;
+    }
+    if (const auto end = windowClass.find("__"); windowClass.starts_with("chrome-") && end != std::string::npos && end > 7) {
+      const auto host = windowClass.substr(0, end + 2);
+      for (const auto& entry : g_entries) {
+        if (entry.wmClass.starts_with(host))
+          return &entry;
+      }
     }
     return nullptr;
   }
