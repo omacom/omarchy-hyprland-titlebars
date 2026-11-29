@@ -607,7 +607,7 @@ void COmarchyFloatingHyprBar::updateTopEdgeCursor() {
 
   const auto window = m_pWindow.lock();
   auto shape = topEdgeShapeAt(window, cursorRelativeToBar());
-  if (!shape.empty() && (!g_pOmarchyFloatingGlobalState->config.enabled->value() || !inputIsValid()))
+  if (!shape.empty() && (!isEffectivelyShown() || !inputIsValid()))
     shape.clear();
 
   if (shape.empty()) {
@@ -836,7 +836,7 @@ static bool minimizeButtonVisibleFor(const PHLWINDOW &win) {
   // tag, not as a real Hyprland layout, so the tag is the signal; a window
   // floated on its own within a tiled layout gets no minimize button.
   static constexpr auto FLOAT_TAG = "omarchy-floating-workspace";
-  return !win || win->m_ruleApplicator->m_tagKeeper.isTagged(FLOAT_TAG);
+  return !win || (win->isFloating() && win->m_ruleApplicator->m_tagKeeper.isTagged(FLOAT_TAG));
 }
 
 static std::vector<size_t> visibleButtonIndices(const PHLWINDOW &win) {
