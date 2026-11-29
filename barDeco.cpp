@@ -801,6 +801,7 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
     m_pTextTex = tex;
   } else {
     m_pTextTex = nullptr;
+    m_titleTexByScale.clear();
   }
 
   if (ROUNDING) {
