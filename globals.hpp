@@ -42,6 +42,9 @@ struct SOmarchyFloatingGlobalState {
   uint32_t nobarRuleIdx = 0;
   uint32_t barColorRuleIdx = 0;
   uint32_t titleColorRuleIdx = 0;
+  // The bar whose top-edge resize cursor is showing. The cursor override is
+  // global, so only the bar that set it clears it.
+  COmarchyFloatingHyprBar *topEdgeCursorOwner = nullptr;
 
   struct {
     SP<Config::Values::CColorValue> barColor, textColor, inactiveBarColor, inactiveButtonColor, buttonBorderColor;
@@ -53,7 +56,7 @@ struct SOmarchyFloatingGlobalState {
     SP<Config::Values::CIntValue> buttonRounding;
     SP<Config::Values::CIntValue> showModeCursorProximity;
     SP<Config::Values::CIntValue> buttonBorderSize;
-    SP<Config::Values::CBoolValue> barBlur, barTitleEnabled, barPartOfWindow, barPrecedenceOverBorder, iconOnHover;
+    SP<Config::Values::CBoolValue> barBlur, barTitleEnabled, barAppIcon, barPartOfWindow, barPrecedenceOverBorder, iconOnHover;
     SP<Config::Values::CBoolValue> enabled;
     SP<Config::Values::CStringValue> showMode;
     struct SOption {

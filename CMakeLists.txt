@@ -8,7 +8,7 @@ project(omarchy-hyprland-titlebars
 
 set(CMAKE_CXX_STANDARD 23)
 
-set(SRC main.cpp barDeco.cpp BarPassElement.cpp appName.cpp)
+set(SRC main.cpp barDeco.cpp BarPassElement.cpp appName.cpp decorationMode.cpp)
 
 # Built as titlebars.so (no lib prefix). Omarchy loads it from the fixed path
 # /usr/lib/omarchy-hyprland-titlebars/titlebars.so. The Hyprland-facing plugin
@@ -22,6 +22,7 @@ target_compile_options(titlebars PRIVATE -fno-gnu-unique)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(deps REQUIRED IMPORTED_TARGET
   hyprland
+  hyprgraphics
   libdrm
   libinput
   libudev

@@ -28,6 +28,15 @@ with tempfile.TemporaryDirectory(prefix='oht-') as scratch:
     subprocess.run(['wayland-scanner', kind, str(source / 'wlr-virtual-pointer-unstable-v1.xml'), str(scratch / target)], check=True)
   subprocess.run(['cc', str(source / 'pointer.c'), str(scratch / 'pointer-protocol.c'), '-I', str(scratch), '-lwayland-client', '-o', str(scratch / 'pointer')], check=True)
   unconfigured = scratch / 'unconfigured'
+  follows = scratch / 'follows'
+  # A desktop entry of the test window's own, with an icon in one flat color
+  # that a capture can be probed for.
+  icons = scratch / 'icons'
+  data = scratch / 'data'
+  (data / 'applications').mkdir(parents=True)
+  (scratch / 'icon.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#ff00ff"/></svg>')
+  (data / 'applications' / 'omarchy-titlebars-isolated-test.desktop').write_text(
+    f'[Desktop Entry]\nType=Application\nName=Titlebars — isolated verification\nExec=true\nIcon={scratch / "icon.svg"}\n')
   config = scratch / 'hyprland.lua'
   config.write_text('''
 hl.monitor({ output = "", mode = "1280x800@60", position = "0x0", scale = 1 })
@@ -35,21 +44,28 @@ hl.config({ general = { gaps_in = 8, gaps_out = 8, border_size = 2, resize_on_bo
 hl.window_rule({ name = "test-float", match = { class = ".*" }, float = true, size = { 600, 400 }, center = true })
 local unconfigured = io.open("UNCONFIGURED", "r")
 if unconfigured then unconfigured:close() end
+local icons = io.open("ICONS", "r")
+if icons then icons:close() end
 if hl.plugin and hl.plugin.hyprbars and not unconfigured then
   hl.config({ plugin = { hyprbars = {
-    enabled = true, bar_height = 30, bar_color = "rgb(24283b)", bar_color_inactive = "rgb(1a1b26)", col = { text = "rgb(c0caf5)" },
+    enabled = true, bar_app_icon = icons ~= nil, bar_height = 30, bar_color = "rgb(24283b)", bar_color_inactive = "rgb(1a1b26)", col = { text = "rgb(c0caf5)" },
     button_rounding = 4, bar_text_align = "left", bar_text_font = "Sans", bar_text_size = 12, bar_part_of_window = true,
     on_double_click = [[hyprctl dispatch 'hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle", window = "address:%WINDOW%" })']],
   } } })
+  local follows = io.open("FOLLOWS", "r")
+  if follows then
+    follows:close()
+    hl.window_rule({ name = "test-csd", match = { class = ".*" }, ["hyprbars:no_bar"] = "csd" })
+  end
   hl.plugin.hyprbars.add_button({ bg_color = "rgb(f7768e)", fg_color = "rgb(1a1b26)", size = 18, icon = "×", action = [[hyprctl dispatch 'hl.dsp.window.close({ window = "address:%WINDOW%" })']] })
 end
-'''.replace('UNCONFIGURED', str(unconfigured)))
+'''.replace('UNCONFIGURED', str(unconfigured)).replace('FOLLOWS', str(follows)).replace('ICONS', str(icons)))
   parent_instances = json.loads(subprocess.check_output(['hyprctl', 'instances', '-j'], text=True))
   if len(parent_instances) != 1:
     raise RuntimeError('Verification expects exactly one parent compositor')
   parent_signature = parent_instances[0]['instance']
   parent_display = str(Path(os.environ['XDG_RUNTIME_DIR']) / parent_instances[0]['wl_socket'])
-  env = dict(os.environ, XDG_RUNTIME_DIR=str(scratch), AQ_BACKEND='wayland', WAYLAND_DISPLAY=parent_display, HYPRLAND_NO_SD_NOTIFY='1', HYPRLAND_NO_SD_VARS='1')
+  env = dict(os.environ, XDG_RUNTIME_DIR=str(scratch), AQ_BACKEND='wayland', WAYLAND_DISPLAY=parent_display, HYPRLAND_NO_SD_NOTIFY='1', HYPRLAND_NO_SD_VARS='1', XDG_DATA_HOME=str(data))
   env.pop('HYPRLAND_INSTANCE_SIGNATURE', None)
   log = (args.artifacts / 'compositor.log').open('w')
   compositor = subprocess.Popen(['Hyprland', '--config', str(config)], env=env, stdout=log, stderr=log)
@@ -84,6 +100,12 @@ end
     commands += ['wait 100', 'up']
     pointer(commands)
     return client()
+
+  # The color of one pixel of the nested screen.
+  def pixel(x, y):
+    probe = scratch / 'probe.ppm'
+    subprocess.run(['grim', '-t', 'ppm', '-g', f'{x},{y} 1x1', str(probe)], env=env, check=True)
+    return tuple(probe.read_bytes()[-3:])
 
   def capture(name):
     monitor = json.loads(ctl('monitors', '-j'))[0]['name']
@@ -221,6 +243,55 @@ end
     assert not ctl('configerrors').strip(), ctl('configerrors')
     capture('floating')
 
+    # no_bar = "csd" keeps the bar from a window that decorates itself and
+    # leaves it on one that asks the compositor to. A maximized window starts
+    # under its bar, or at the top without one.
+    def top_when_maximized(address):
+      ctl('dispatch', f'hl.dsp.window.fullscreen({{ mode = "maximized", action = "set", window = "address:{address}" }})')
+      time.sleep(.3)
+      top = next(w for w in json.loads(ctl('clients', '-j')) if w['address'] == address)['at'][1]
+      ctl('dispatch', f'hl.dsp.window.fullscreen({{ mode = "maximized", action = "unset", window = "address:{address}" }})')
+      time.sleep(.2)
+      return top
+
+    follows.touch()
+    ctl('reload')
+    time.sleep(.3)
+    asking = client()['address']
+    assert top_when_maximized(asking) > 12, 'a window asking for server-side decorations lost its bar'
+    own = subprocess.Popen(['foot', '--app-id=omarchy-titlebars-own-frame', '-o', 'csd.preferred=client', 'sleep', '30'], env=env, stdout=log, stderr=log)
+    for _ in range(60):
+      framed = [w for w in json.loads(ctl('clients', '-j')) if w['class'] == 'omarchy-titlebars-own-frame']
+      if framed:
+        break
+      time.sleep(.1)
+    else:
+      raise RuntimeError('Self-decorated client did not map')
+    time.sleep(.3)
+    assert top_when_maximized(framed[0]['address']) <= 12, 'a window drawing its own decorations got a bar'
+    own.terminate()
+    own.wait(timeout=5)
+    follows.unlink()
+    ctl('reload')
+    time.sleep(.3)
+    print('PASS: no_bar = "csd" follows the decorations a window asks for', flush=True)
+
+    # The app's icon is drawn before the title only when asked for. The bar
+    # pads its content 7 pixels, and the icon is 18 in a 30 pixel bar.
+    window = client()
+    spot = (window['at'][0] + 7 + 9, window['at'][1] - 15)
+    assert pixel(*spot) != (255, 0, 255), pixel(*spot)
+    icons.touch()
+    ctl('reload')
+    time.sleep(.3)
+    assert pixel(*spot) == (255, 0, 255), pixel(*spot)
+    capture('app-icon')
+    icons.unlink()
+    ctl('reload')
+    time.sleep(.3)
+    assert pixel(*spot) != (255, 0, 255), pixel(*spot)
+    print("PASS: the app's icon is drawn before the title when asked for", flush=True)
+
     # Omarchy draws the border around the titlebar too. Hyprland measures its
     # resize band from the window's content, which puts the top of that band
     # under the titlebar, so the titlebar has to start a resize from the band
@@ -241,6 +312,27 @@ end
     assert after['at'][1] + after['size'][1] == before['at'][1] + before['size'][1], (before, after)
     capture('top-edge-resized')
     print('PASS: dragging just above the titlebar resizes the window from its top edge', flush=True)
+
+    # The band reaches a few pixels into the titlebar too, so the edge is not
+    # a sliver as thin as the border and grab area above it.
+    edge_before = client()
+    y = edge_before['at'][1] - 30 + 1
+    commands = [f'move {x} {y}', 'wait 100', 'down', 'wait 120']
+    for i in range(1, 11):
+      commands += [f'move {x} {y - 6 * i}', 'wait 20']
+    commands += ['wait 100', 'up']
+    pointer(commands)
+    edge_after = client()
+    assert edge_after['size'][1] >= edge_before['size'][1] + 40, (edge_before, edge_after)
+    assert edge_after['at'][1] + edge_after['size'][1] == edge_before['at'][1] + edge_before['size'][1], (edge_before, edge_after)
+    print("PASS: dragging the titlebar's top edge resizes the window", flush=True)
+
+    # Hyprland never points out the band, so the titlebar shows the resize
+    # cursor over it. Left with the cursor for review: grim cannot say which
+    # shape is showing.
+    pointer([f'move {x} {edge_after["at"][1] - 30 - 4}', 'wait 200'])
+    monitor = json.loads(ctl('monitors', '-j'))[0]['name']
+    subprocess.run(['grim', '-c', '-o', monitor, str(args.artifacts / 'top-edge-cursor.png')], env=env, check=True)
     ctl('eval', 'hl.config({ plugin = { hyprbars = { bar_precedence_over_border = false } } })')
     ctl('dispatch', f'hl.dsp.window.resize({{ x = {before["size"][0]}, y = {before["size"][1]} }})')
     ctl('dispatch', 'hl.dsp.window.center()')
