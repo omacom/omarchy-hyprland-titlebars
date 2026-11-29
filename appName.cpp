@@ -13,7 +13,7 @@ namespace fs = std::filesystem;
 
 namespace {
   struct SEntry {
-    std::string id, name, wmClass, icon;
+    std::string id, name, wmClass, icon, titlebarIcon;
   };
 
   std::vector<SEntry>                          g_entries;
@@ -85,6 +85,13 @@ namespace {
     return "";
   }
 
+  // An entry's icon as a file: the one it names for titlebars when that
+  // resolves, as an icon set may not draw it, and its Icon otherwise.
+  std::string entryIconFile(const SEntry& entry) {
+    const auto file = iconFile(entry.titlebarIcon);
+    return file.empty() ? iconFile(entry.icon) : file;
+  }
+
   // Directory times move when an entry is added, removed or renamed, which is how
   // an installed web app reaches this cache without a Hyprland reload.
   std::vector<fs::file_time_type> stamps(const std::vector<fs::path>& dirs) {
@@ -116,6 +123,8 @@ namespace {
         entry.wmClass = line.substr(15);
       else if (line.starts_with("Icon="))
         entry.icon = line.substr(5);
+      else if (line.starts_with("X-Omarchy-Titlebar-Icon="))
+        entry.titlebarIcon = line.substr(24);
     }
 
     return entry;
@@ -207,7 +216,7 @@ std::string omarchyAppIcon(const std::string& windowClass) {
     return cached->second;
 
   const auto  entry = entryFor(windowClass);
-  std::string file  = iconFile(entry ? entry->icon : "");
+  std::string file  = entry ? entryIconFile(*entry) : "";
   // A window no entry claims may still have an icon named after its class.
   if (file.empty())
     file = iconFile(windowClass);
@@ -216,7 +225,7 @@ std::string omarchyAppIcon(const std::string& windowClass) {
   if (file.empty() && windowClass.starts_with("org.omarchy.")) {
     const auto suffix = windowClass.substr(12);
     const auto sub    = entryFor(suffix);
-    file              = iconFile(sub ? sub->icon : suffix);
+    file              = sub ? entryIconFile(*sub) : iconFile(suffix);
     if (file.empty())
       file = iconFile("omarchy");
   } else if (file.empty() && lower(windowClass) == "omarchy") {
