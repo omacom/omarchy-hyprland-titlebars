@@ -25,8 +25,8 @@ These are in addition to the upstream `plugin.hyprbars` titlebar settings.
 | Option | Default | Behavior |
 | --- | --- | --- |
 | `enabled` | false | Legacy name for `floating_enabled` (the original floating-only switch). Kept for backward compatibility: if only `enabled` is set, floating windows follow it; an explicit `floating_enabled` overrides it. |
-| `floating_enabled` | unset | Show titlebars on floating windows. |
-| `tiled_enabled` | unset | Show titlebars on tiled windows. |
+| `floating_enabled` | empty | Show titlebars on floating windows. |
+| `tiled_enabled` | empty | Show titlebars on tiled windows. |
 | `bar_color_inactive` | transparent | Inactive titlebar color; transparent falls back to `bar_color`. |
 | `workspace_tag` | empty | When set, titlebars apply only to windows carrying this tag, whatever their layout. Removing the tag releases the reserved titlebar space at once; tiling alone does not. |
 | `show_mode` | empty | When to draw bars. `"active"` shows them on the focused window only; `"hover"` shows them only while the pointer is over the window; empty shows them always. Touch has no hover so `"hover"` falls back to `"active"` while the last input is a touch gesture. |
