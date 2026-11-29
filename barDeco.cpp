@@ -772,15 +772,9 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
 
   g_pHyprOpenGL->renderRect(ctx, titleBarBox, color, {.round = static_cast<int>(scaledRounding), .roundingPower = PWINDOW->presentation().roundingPower(), .blur = SHOULDBLUR, .blurA = a});
 
-  // render title
-  // The app's name is steadier than a window title, which for a web app is often
-  // just its domain or the page it is on. Windows no launcher claims keep theirs.
-  std::string title = omarchyAppName(PWINDOW->metadata().appID());
-  if (title.empty())
-    title = PWINDOW->metadata().title();
-  // The title is rendered at the monitor's scale. A window dragged between
-  // monitors of different scales is drawn on each, so one texture is kept per
-  // scale; otherwise the title shows at the other monitor's size.
+  // The icon and title are rendered at the monitor's scale. A window dragged
+  // between monitors of different scales is drawn on each, so one texture is
+  // kept per scale; otherwise it shows at the other monitor's size.
   // The icon takes room from the title, so one coming or going redraws it.
   const std::string icon = g_pOmarchyFloatingGlobalState->config.barAppIcon->value() ? omarchyAppIcon(PWINDOW->metadata().appID()) : "";
   const bool ICONCHANGED = icon != m_szIcon;
@@ -790,9 +784,14 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
   }
   const auto ICONTEX = iconTexture(pMonitor->m_scale);
 
-  if (m_szLastTitle != title || m_bWindowSizeChanged || m_bTitleColorChanged || ICONCHANGED)
-    m_titleTexByScale.clear();
   if (ENABLETITLE) {
+    // The app's name is steadier than a window title, which for a web app is often
+    // just its domain or the page it is on. Windows no launcher claims keep theirs.
+    std::string title = omarchyAppName(PWINDOW->metadata().appID());
+    if (title.empty())
+      title = PWINDOW->metadata().title();
+    if (m_szLastTitle != title || m_bWindowSizeChanged || m_bTitleColorChanged || ICONCHANGED)
+      m_titleTexByScale.clear();
     m_szLastTitle = title;
     auto &tex = m_titleTexByScale[static_cast<int>(std::round(pMonitor->m_scale * 100))];
     if (!tex || tex->m_texID == 0) {
@@ -800,6 +799,8 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
       tex = m_pTextTex;
     }
     m_pTextTex = tex;
+  } else {
+    m_pTextTex = nullptr;
   }
 
   if (ROUNDING) {
@@ -812,7 +813,8 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
   }
 
   CBox textBox = {titleBarBox.x, titleBarBox.y, (int)BARBUF.x, (int)BARBUF.y};
-  if (ENABLETITLE && m_pTextTex) {
+  const bool SHOWTITLE = ENABLETITLE && m_pTextTex;
+  if (SHOWTITLE || ICONTEX) {
     const auto BARPADDING = g_pOmarchyFloatingGlobalState->config.barPadding->value();
     const auto BARBUTTONPADDING = g_pOmarchyFloatingGlobalState->config.barButtonPadding->value();
     const auto ALIGN = g_pOmarchyFloatingGlobalState->config.barTextAlign->value();
@@ -825,22 +827,28 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
     const auto scaledBorderSize = PWINDOW->presentation().borderSize() * pMonitor->m_scale;
     const auto scaledButtonsSize = buttonSizes * pMonitor->m_scale;
     const auto scaledBarPadding = BARPADDING * pMonitor->m_scale;
-    // The icon and the title are placed as one: left with the icon first, or
-    // centered together.
+    const auto scaledIconSize = ICONTEX ? std::round(iconSize() * pMonitor->m_scale) : 0.0;
     const auto scaledIconSpace = ICONTEX ? std::round(iconSpace() * pMonitor->m_scale) : 0.0;
+    // The icon and the title are placed as one: left with the icon first, or
+    // centered together. With the title off, the icon sits on its own.
+    const auto groupWidth = SHOWTITLE ? (m_pTextTex->m_size.x + scaledIconSpace) : scaledIconSize;
     const auto groupOffset = ALIGN == "left" ? std::round(scaledBarPadding + (BUTTONSRIGHT ? 0 : scaledButtonsSize))
-                                             : std::round(((BARBUF.x - scaledBorderSize) / 2.0 - (m_pTextTex->m_size.x + scaledIconSpace) / 2.0));
-    const auto xOffset = groupOffset + scaledIconSpace;
-    const auto yOffset = std::round((BARBUF.y - m_pTextTex->m_size.y) / 2.0);
-    CBox titleBox = {textBox.x + xOffset, textBox.y + yOffset, m_pTextTex->m_size.x, m_pTextTex->m_size.y};
+                                             : std::round((BARBUF.x - scaledBorderSize) / 2.0 - groupWidth / 2.0);
 
     if (ICONTEX) {
-      const auto scaledIconSize = std::round(iconSize() * pMonitor->m_scale);
-      CBox iconBox = {textBox.x + groupOffset, textBox.y + std::round((BARBUF.y - scaledIconSize) / 2.0), scaledIconSize, scaledIconSize};
-      g_pHyprOpenGL->renderTexture(ctx, ICONTEX, iconBox, {.a = a});
+      const auto availableWidth = BARBUF.x - scaledBarPadding * 2 - scaledButtonsSize - (ALIGN != "left" ? scaledButtonsSize : 0);
+      if (availableWidth >= scaledIconSize) {
+        CBox iconBox = {textBox.x + groupOffset, textBox.y + std::round((BARBUF.y - scaledIconSize) / 2.0), scaledIconSize, scaledIconSize};
+        g_pHyprOpenGL->renderTexture(ctx, ICONTEX, iconBox, {.a = a});
+      }
     }
 
-    g_pHyprOpenGL->renderTexture(ctx, m_pTextTex, titleBox, {.a = a});
+    if (SHOWTITLE) {
+      const auto xOffset = groupOffset + scaledIconSpace;
+      const auto yOffset = std::round((BARBUF.y - m_pTextTex->m_size.y) / 2.0);
+      CBox titleBox = {textBox.x + xOffset, textBox.y + yOffset, m_pTextTex->m_size.x, m_pTextTex->m_size.y};
+      g_pHyprOpenGL->renderTexture(ctx, m_pTextTex, titleBox, {.a = a});
+    }
   }
 
   renderBarButtons(ctx, &textBox, pMonitor->m_scale, a);

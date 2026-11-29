@@ -30,11 +30,16 @@ with tempfile.TemporaryDirectory(prefix='oht-') as scratch:
   unconfigured = scratch / 'unconfigured'
   follows = scratch / 'follows'
   # A desktop entry of the test window's own, with an icon in one flat color
-  # that a capture can be probed for.
+  # that a capture can be probed for, plus an Omarchy icon for org.omarchy.*
+  # windows that have no entry of their own.
   icons = scratch / 'icons'
+  no_title = scratch / 'no_title'
   data = scratch / 'data'
   (data / 'applications').mkdir(parents=True)
+  (data / 'icons' / 'hicolor' / 'scalable' / 'apps').mkdir(parents=True)
   (scratch / 'icon.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#ff00ff"/></svg>')
+  (data / 'icons' / 'hicolor' / 'scalable' / 'apps' / 'omarchy.svg').write_text(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#00ffff"/></svg>')
   (data / 'applications' / 'omarchy-titlebars-isolated-test.desktop').write_text(
     f'[Desktop Entry]\nType=Application\nName=Titlebars — isolated verification\nExec=true\nIcon={scratch / "icon.svg"}\n')
   config = scratch / 'hyprland.lua'
@@ -46,9 +51,11 @@ local unconfigured = io.open("UNCONFIGURED", "r")
 if unconfigured then unconfigured:close() end
 local icons = io.open("ICONS", "r")
 if icons then icons:close() end
+local no_title = io.open("NO_TITLE", "r")
+if no_title then no_title:close() end
 if hl.plugin and hl.plugin.hyprbars and not unconfigured then
   hl.config({ plugin = { hyprbars = {
-    enabled = true, bar_app_icon = icons ~= nil, bar_height = 30, bar_color = "rgb(24283b)", bar_color_inactive = "rgb(1a1b26)", col = { text = "rgb(c0caf5)" },
+    enabled = true, bar_title_enabled = no_title == nil, bar_app_icon = icons ~= nil, bar_height = 30, bar_color = "rgb(24283b)", bar_color_inactive = "rgb(1a1b26)", col = { text = "rgb(c0caf5)" },
     button_rounding = 4, bar_text_align = "left", bar_text_font = "Sans", bar_text_size = 12, bar_part_of_window = true,
     on_double_click = [[hyprctl dispatch 'hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle", window = "address:%WINDOW%" })']],
   } } })
@@ -59,7 +66,7 @@ if hl.plugin and hl.plugin.hyprbars and not unconfigured then
   end
   hl.plugin.hyprbars.add_button({ bg_color = "rgb(f7768e)", fg_color = "rgb(1a1b26)", size = 18, icon = "×", action = [[hyprctl dispatch 'hl.dsp.window.close({ window = "address:%WINDOW%" })']] })
 end
-'''.replace('UNCONFIGURED', str(unconfigured)).replace('FOLLOWS', str(follows)).replace('ICONS', str(icons)))
+'''.replace('UNCONFIGURED', str(unconfigured)).replace('FOLLOWS', str(follows)).replace('ICONS', str(icons)).replace('NO_TITLE', str(no_title)))
   parent_instances = json.loads(subprocess.check_output(['hyprctl', 'instances', '-j'], text=True))
   if len(parent_instances) != 1:
     raise RuntimeError('Verification expects exactly one parent compositor')
@@ -209,8 +216,9 @@ end
     time.sleep(.3)
     print('PASS: no_bar = "csd" follows the decorations a window asks for', flush=True)
 
-    # The app's icon is drawn before the title only when asked for. The bar
-    # pads its content 7 pixels, and the icon is 18 in a 30 pixel bar.
+    # The app's icon is drawn before the title only when asked for, and stays
+    # visible on its own when titles are disabled. The bar pads its content
+    # 7 pixels, and the icon is 18 in a 30 pixel bar.
     window = client()
     spot = (window['at'][0] + 7 + 9, window['at'][1] - 15)
     assert pixel(*spot) != (255, 0, 255), pixel(*spot)
@@ -219,11 +227,53 @@ end
     time.sleep(.3)
     assert pixel(*spot) == (255, 0, 255), pixel(*spot)
     capture('app-icon')
+    no_title.touch()
+    ctl('reload')
+    time.sleep(.3)
+    assert pixel(*spot) == (255, 0, 255), pixel(*spot)
+    bar_bg = (0x24, 0x28, 0x3b)
+    # No title text is drawn beside the icon when bar_title_enabled is false.
+    assert all(pixel(window['at'][0] + x, window['at'][1] - 15) == bar_bg for x in range(36, 160, 4))
+    capture('app-icon-only')
+
+    # An unclaimed org.omarchy.* window falls back to the omarchy icon, and a
+    # window without an icon leaves the titlebar blank.
+    omarchy_win = subprocess.Popen(['foot', '--app-id=org.omarchy.terminal', '--title=Omarchy', 'sleep', '30'], env=env, stdout=log, stderr=log)
+    for _ in range(60):
+      matched = [w for w in json.loads(ctl('clients', '-j')) if w['class'] == 'org.omarchy.terminal']
+      if matched:
+        break
+      time.sleep(.1)
+    else:
+      raise RuntimeError('Omarchy test client did not map')
+    time.sleep(.3)
+    ow = matched[0]
+    assert pixel(ow['at'][0] + 7 + 9, ow['at'][1] - 15) == (0, 255, 255), pixel(ow['at'][0] + 7 + 9, ow['at'][1] - 15)
+    capture('omarchy-icon-only')
+    omarchy_win.terminate()
+    omarchy_win.wait(timeout=5)
+
+    blank_win = subprocess.Popen(['foot', '--app-id=omarchy-titlebars-no-icon', '--title=Unnamed', 'sleep', '30'], env=env, stdout=log, stderr=log)
+    for _ in range(60):
+      matched = [w for w in json.loads(ctl('clients', '-j')) if w['class'] == 'omarchy-titlebars-no-icon']
+      if matched:
+        break
+      time.sleep(.1)
+    else:
+      raise RuntimeError('Blank test client did not map')
+    time.sleep(.3)
+    bw = matched[0]
+    assert all(pixel(bw['at'][0] + x, bw['at'][1] - 15) == bar_bg for x in range(7, 160, 4))
+    capture('blank-no-icon')
+    blank_win.terminate()
+    blank_win.wait(timeout=5)
+
+    no_title.unlink()
     icons.unlink()
     ctl('reload')
     time.sleep(.3)
     assert pixel(*spot) != (255, 0, 255), pixel(*spot)
-    print("PASS: the app's icon is drawn before the title when asked for", flush=True)
+    print("PASS: the app's icon shows with or without titles, Omarchy windows use the omarchy icon, and iconless windows stay blank", flush=True)
 
     # Omarchy draws the border around the titlebar too. Hyprland measures its
     # resize band from the window's content, which puts the top of that band
