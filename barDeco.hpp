@@ -111,7 +111,16 @@ private:
   void clearTopEdgeCursor();
   void handleMovement();
   void keepTitlebarReachable();
-  bool doButtonPress(Config::INTEGER barPadding, Config::INTEGER barButtonPadding, Config::INTEGER barHeight, Vector2D COORDS, bool BUTTONSRIGHT);
+  bool doButtonPress(const Vector2D &coords);
+  // The bar's height in device pixels at a monitor scale, which the bar
+  // reserves exactly, so it is the same number of rows wherever it sits.
+  long barPixels(double scale);
+  // The buttons' boxes in device pixels from the bar's top left corner, which
+  // drawing, hover and clicks all share.
+  std::vector<CBox> buttonBoxes(double barW, double barH, double scale);
+  double buttonsSpan(double barW, double barH, double scale);
+  // The button under a point in logical pixels from the bar's corner, or -1.
+  int buttonAt(const Vector2D &coords);
 
   CBox assignedBoxGlobal();
 
@@ -136,8 +145,8 @@ private:
 
   // for dynamic updates
   int m_iLastHeight = 0;
-
-  size_t getVisibleButtonCount(Config::INTEGER barButtonPadding, Config::INTEGER barPadding, const Vector2D &bufferSize, const float scale);
+  // The monitor scale the bar's height was last reserved for.
+  double m_fReservedScale = 0;
 
   friend class COmarchyFloatingBarPassElement;
 };

@@ -58,9 +58,17 @@ The value is an icon name or an absolute path, as `Icon` is. When it names nothi
 
 A titlebar sits over the window's top border, and Hyprland measures the band it resizes from out of the window's content, so that band lands under the titlebar, where a press drags the window instead. With `general:resize_on_border` on, the titlebar takes over the top edge itself: a press in the band from the titlebar's top 4 pixels out over the border and `general:extend_border_grab_area` resizes the window from its top, or from a top corner past either end. Hyprland doesn't point that band out either, so the titlebar shows the resize cursor over it.
 
+## Buttons
+
+A button whose icon is a close (`×`), maximize (`□`) or minimize (`−`) sign has it drawn rather than set in a font. A font gives each sign its own size and weight and places it off the pixel grid, so at a fractional scale the minus blurs between two rows and the three disagree. Drawn, the three span one box a little under half the button, in one bold stroke of about 1.75 logical pixels, in whole device pixels, with the same room on every side of the sign. Any other icon stays text.
+
+Buttons are laid out once, in device pixels, for drawing, hover and clicks alike. A button keeps the same room above, below and beside it: the space between it and the top and bottom of the bar is also the space to the bar's end and to the next button, so `bar_padding` and `bar_button_padding` no longer place the buttons. `bar_padding` still keeps the title clear of the bar's ends and the buttons.
+
+The bar reserves `bar_height` as a whole number of device pixels on the window's monitor, the nearest one that the stroke centers in. Scaled, 30 at 1.25 is 37.5, which would land as 37 or 38 rows depending on where the window sits, so nothing could stay centered in it; the bar reserves 30.4 instead, 38 rows wherever it is.
+
 ## Button hover
 
-A button under the pointer is highlighted in its own icon color at low opacity, so the effect follows any theme without a setting of its own.
+A button under the pointer is highlighted in its own icon color at low opacity, so the effect follows any theme without a setting of its own. The highlight is a circle when windows have rounded corners (`decoration:rounding` above 0) and a square when they don't.
 
 ## Window targeting with `%WINDOW%`
 
@@ -102,6 +110,6 @@ To release, make a GitHub release tagged `vX.Y.Z` with notes on what changed. om
 python3 tools/verify.py build/titlebars.so
 ```
 
-The verifier needs a running Hyprland session with exactly one Hyprland instance, plus `foot`, `grim`, `wayland-scanner`, and a C compiler. It starts a disposable nested Hyprland with its own runtime directory and never loads the candidate library into the parent compositor. It checks repeated load/reload/unload, interleaved with the Windows XP fork when `/usr/lib/omarchy-windows-xp/hyprbars.so` is installed, and that a loaded plugin the config no longer configures reserves no titlebar space. It then exercises real pointer titlebar dragging to the screen edges without snapping or losing the titlebar off the top, double-click maximize, and restoring a maximized window by dragging its titlebar. A two-window regression check deliberately delays button and double-click commands and changes focus before they run, to verify that actions keep the clicked window as their target. A final check confirms that `workspace_tag`-scoped titlebars release their space immediately when a window is tiled or untagged.
+The verifier needs a running Hyprland session with exactly one Hyprland instance, plus `foot`, `grim`, `wayland-scanner`, and a C compiler. It starts a disposable nested Hyprland with its own runtime directory and never loads the candidate library into the parent compositor. It checks repeated load/reload/unload, interleaved with the Windows XP fork when `/usr/lib/omarchy-windows-xp/hyprbars.so` is installed, and that a loaded plugin the config no longer configures reserves no titlebar space. It checks that a titlebar button has the same room above, below and beside it and its sign in the middle. It then exercises real pointer titlebar dragging to the screen edges without snapping or losing the titlebar off the top, double-click maximize, and restoring a maximized window by dragging its titlebar. A two-window regression check deliberately delays button and double-click commands and changes focus before they run, to verify that actions keep the clicked window as their target. A final check confirms that `workspace_tag`-scoped titlebars release their space immediately when a window is tiled or untagged.
 
 Screenshots and logs go to `/tmp/omarchy-hyprland-titlebars-verification` by default; pass `--artifacts DIR` to change it.

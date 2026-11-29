@@ -183,6 +183,32 @@ end
     assert not ctl('configerrors').strip(), ctl('configerrors')
     capture('floating')
 
+    # A button keeps the same room above, below and beside it, and its sign is
+    # drawn in the middle of it. The bar is found by its color, as a border can
+    # sit between it and the window.
+    window = client()
+    shot = scratch / 'buttons.ppm'
+    region = f"{window['at'][0] + window['size'][0] - 70},{window['at'][1] - 50} 80x50"
+    subprocess.run(['grim', '-t', 'ppm', '-g', region, str(shot)], env=env, check=True)
+    _, size, _, rows = shot.read_bytes().split(b'\n', 3)
+    width, height = map(int, size.split())
+    at = lambda x, y: tuple(rows[(y * width + x) * 3:(y * width + x) * 3 + 3])
+    red = (0xf7, 0x76, 0x8e)
+    face = [(x, y) for y in range(height) for x in range(width) if at(x, y) == red]
+    left, right = min(x for x, _ in face), max(x for x, _ in face) + 1
+    top, bottom = min(y for _, y in face), max(y for _, y in face) + 1
+    middle = (top + bottom) // 2
+    bar = at(left - 2, middle)
+    bar_top = min(y for y in range(middle + 1) if all(at(left - 2, row) == bar for row in range(y, middle + 1)))
+    bar_bottom = max(y for y in range(middle, height) if all(at(left - 2, row) == bar for row in range(middle, y + 1))) + 1
+    bar_end = max(x for x in range(right, width) if all(at(col, middle) == bar for col in range(right, x + 1))) + 1
+    room = (top - bar_top, bar_bottom - bottom, bar_end - right)
+    assert len(set(room)) == 1, room
+    sign = [(x, y) for x in range(left, right) for y in range(top, bottom) if at(x, y) != red]
+    margins = (min(x for x, _ in sign) - left, right - 1 - max(x for x, _ in sign), min(y for _, y in sign) - top, bottom - 1 - max(y for _, y in sign))
+    assert len(set(margins)) == 1, margins
+    print('PASS: a titlebar button has even room around it and its sign in the middle', flush=True)
+
     # no_bar = "csd" keeps the bar from a window that decorates itself and
     # leaves it on one that asks the compositor to. A maximized window starts
     # under its bar, or at the top without one.
