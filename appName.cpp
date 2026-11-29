@@ -1,12 +1,10 @@
 #include "appName.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -15,8 +13,7 @@ namespace fs = std::filesystem;
 
 namespace {
   struct SEntry {
-    std::string id, name, wmClass, icon, execCommand;
-    bool        terminal = false;
+    std::string id, name, wmClass, icon;
   };
 
   std::vector<SEntry>                          g_entries;
@@ -100,40 +97,6 @@ namespace {
     return result;
   }
 
-  // The basename of the command an Exec= line runs, skipping leading env
-  // assignments so terminal entries like `Exec=nvim %F` resolve to `nvim`.
-  std::string execBasename(const std::string& execLine) {
-    size_t pos = 0;
-    while (pos < execLine.size()) {
-      while (pos < execLine.size() && std::isspace(static_cast<unsigned char>(execLine[pos])))
-        ++pos;
-      if (pos >= execLine.size())
-        break;
-      std::string token;
-      char        quote = 0;
-      while (pos < execLine.size()) {
-        const char c = execLine[pos++];
-        if (quote) {
-          if (c == quote)
-            quote = 0;
-          else
-            token.push_back(c);
-        } else if (c == '"' || c == '\'') {
-          quote = c;
-        } else if (std::isspace(static_cast<unsigned char>(c))) {
-          break;
-        } else {
-          token.push_back(c);
-        }
-      }
-      if (token.empty() || token == "env" || token.find('=') != std::string::npos)
-        continue;
-      const auto slash = token.rfind('/');
-      return slash == std::string::npos ? token : token.substr(slash + 1);
-    }
-    return "";
-  }
-
   SEntry readEntry(const fs::path& path) {
     SEntry        entry{.id = path.stem().string()};
     std::ifstream file(path);
@@ -153,10 +116,6 @@ namespace {
         entry.wmClass = line.substr(15);
       else if (line.starts_with("Icon="))
         entry.icon = line.substr(5);
-      else if (line.starts_with("Exec="))
-        entry.execCommand = execBasename(line.substr(5));
-      else if (line == "Terminal=true")
-        entry.terminal = true;
     }
 
     return entry;
@@ -205,8 +164,7 @@ namespace {
     }
   }
 
-  // The entry whose StartupWMClass, or else whose file name, is the class,
-  // or a terminal entry for the command an org.omarchy.<cmd> TUI runs.
+  // The entry whose StartupWMClass, or else whose file name, is the class.
   const SEntry* entryFor(const std::string& windowClass) {
     for (const auto& entry : g_entries) {
       if (entry.wmClass == windowClass)
@@ -216,14 +174,6 @@ namespace {
     for (const auto& entry : g_entries) {
       if (lower(entry.id) == wanted)
         return &entry;
-    }
-    constexpr std::string_view omarchyPrefix = "org.omarchy.";
-    if (windowClass.starts_with(omarchyPrefix)) {
-      const auto command = windowClass.substr(omarchyPrefix.size());
-      for (const auto& entry : g_entries) {
-        if (entry.terminal && entry.execCommand == command)
-          return &entry;
-      }
     }
     return nullptr;
   }
@@ -261,10 +211,17 @@ std::string omarchyAppIcon(const std::string& windowClass) {
   // A window no entry claims may still have an icon named after its class.
   if (file.empty())
     file = iconFile(windowClass);
-  // Omarchy's own windows (about, install/update popups, etc.) carry an
-  // org.omarchy.* class with no launcher entry of their own; show Omarchy's icon.
-  if (file.empty() && (windowClass.starts_with("org.omarchy.") || lower(windowClass) == "omarchy"))
+  // An org.omarchy.<name> TUI may match its own desktop entry or icon (e.g.
+  // nvim); Omarchy's own windows fall back to the omarchy icon.
+  if (file.empty() && windowClass.starts_with("org.omarchy.")) {
+    const auto suffix = windowClass.substr(12);
+    const auto sub    = entryFor(suffix);
+    file              = iconFile(sub ? sub->icon : suffix);
+    if (file.empty())
+      file = iconFile("omarchy");
+  } else if (file.empty() && lower(windowClass) == "omarchy") {
     file = iconFile("omarchy");
+  }
 
   g_resolvedIcons[windowClass] = file;
   return file;
