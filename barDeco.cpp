@@ -78,8 +78,15 @@ COmarchyFloatingHyprBar::~COmarchyFloatingHyprBar() {
   std::erase(g_pOmarchyFloatingGlobalState->bars, m_self);
 }
 
+// The bar's height with the separator under it, which takes a logical pixel
+// of its own so the bar keeps all of bar_height.
+int COmarchyFloatingHyprBar::barExtent() {
+  const int HEIGHT = g_pOmarchyFloatingGlobalState->config.barHeight->value();
+  return HEIGHT > 0 && g_pOmarchyFloatingGlobalState->config.barSeparator->value() ? HEIGHT + 1 : HEIGHT;
+}
+
 SDecorationPositioningInfo COmarchyFloatingHyprBar::getPositioningInfo() {
-  const auto HEIGHT = g_pOmarchyFloatingGlobalState->config.barHeight->value();
+  const auto HEIGHT = barExtent();
   const auto ENABLED = g_pOmarchyFloatingGlobalState->config.enabled->value();
   const auto PRECEDENCE = g_pOmarchyFloatingGlobalState->config.barPrecedenceOverBorder->value();
 
@@ -768,7 +775,7 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
 
   static auto PENABLEBLURGLOBAL = CConfigValue<Config::BOOL>("decoration:blur:enabled");
   const auto BARCOLOR = g_pOmarchyFloatingGlobalState->config.barColor->value();
-  const auto HEIGHT = g_pOmarchyFloatingGlobalState->config.barHeight->value();
+  const auto HEIGHT = barExtent();
   const auto PRECEDENCE = g_pOmarchyFloatingGlobalState->config.barPrecedenceOverBorder->value();
   const auto ALIGNBUTTONS = g_pOmarchyFloatingGlobalState->config.barButtonsAlignment->value();
   const auto ENABLETITLE = g_pOmarchyFloatingGlobalState->config.barTitleEnabled->value();
@@ -898,6 +905,20 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
   }
 
   CBox textBox = {titleBarBox.x, titleBarBox.y, (int)BARBUF.x, (int)BARBUF.y};
+
+  // A hairline between the bar and the window, like the ones Omarchy's own
+  // apps draw between their parts: a device pixel per whole step of scale, in
+  // the title's color, faint, so it follows the theme. It sits at the bottom
+  // of the bar, and the bar's contents are centered in what is above it.
+  if (g_pOmarchyFloatingGlobalState->config.barSeparator->value()) {
+    const double BOTTOM = std::round((DECOBOX.y + DECOBOX.h - pMonitor->m_position.y + PWINDOW->presentation().floatingOffset().y) * pMonitor->m_scale);
+    const double LINE   = std::max(1.0, std::floor(pMonitor->m_scale + 0.001));
+    textBox.h           = std::max(1.0, BOTTOM - LINE - textBox.y);
+
+    CHyprColor line = m_bForcedTitleColor.value_or(configColor(g_pOmarchyFloatingGlobalState->config.textColor->value()));
+    line.a          = 0.16 * a;
+    g_pHyprOpenGL->renderRect(ctx, CBox{textBox.x, textBox.y + textBox.h, textBox.w, LINE}, line, {});
+  }
   const bool SHOWTITLE = ENABLETITLE && m_pTextTex;
   if (SHOWTITLE || ICONTEX) {
     const auto BARPADDING = g_pOmarchyFloatingGlobalState->config.barPadding->value();
@@ -923,14 +944,14 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
     if (ICONTEX) {
       const auto availableWidth = BARBUF.x - scaledBarPadding * 2 - scaledButtonsSize - (ALIGN != "left" ? scaledButtonsSize : 0);
       if (availableWidth >= scaledIconSize) {
-        CBox iconBox = {textBox.x + groupOffset, textBox.y + std::round((BARBUF.y - scaledIconSize) / 2.0), scaledIconSize, scaledIconSize};
+        CBox iconBox = {textBox.x + groupOffset, textBox.y + std::round((textBox.h - scaledIconSize) / 2.0), scaledIconSize, scaledIconSize};
         g_pHyprOpenGL->renderTexture(ctx, ICONTEX, iconBox, {.a = a});
       }
     }
 
     if (SHOWTITLE) {
       const auto xOffset = groupOffset + scaledIconSpace;
-      const auto yOffset = std::round((BARBUF.y - m_pTextTex->m_size.y) / 2.0);
+      const auto yOffset = std::round((textBox.h - m_pTextTex->m_size.y) / 2.0);
       CBox titleBox = {textBox.x + xOffset, textBox.y + yOffset, m_pTextTex->m_size.x, m_pTextTex->m_size.y};
       g_pHyprOpenGL->renderTexture(ctx, m_pTextTex, titleBox, {.a = a});
     }

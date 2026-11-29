@@ -137,6 +137,8 @@ private:
   // for dynamic updates
   int m_iLastHeight = 0;
 
+  // The bar_height plus the separator's logical pixel, when it is on.
+  int barExtent();
   size_t getVisibleButtonCount(Config::INTEGER barButtonPadding, Config::INTEGER barPadding, const Vector2D &bufferSize, const float scale);
 
   friend class COmarchyFloatingBarPassElement;
