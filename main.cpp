@@ -19,6 +19,7 @@
 
 #include <array>
 
+#include "appName.hpp"
 #include "barDeco.hpp"
 #include "globals.hpp"
 #include <hyprland/src/pointer/cursor/CursorShapeOverrideController.hpp>
@@ -43,6 +44,7 @@ static void onNewWindow(PHLWINDOW window) {
 
 static void onPreConfigReload() {
   g_pOmarchyFloatingGlobalState->buttons.clear();
+  omarchyAppCacheInvalidate();
 }
 
 static void onConfigReloaded() {
@@ -67,7 +69,7 @@ static void onUpdateWindowRules(PHLWINDOW window) {
 
 int newOmarchyFloatingLuaButton(lua_State *L) {
   if (!lua_istable(L, 1))
-    return Config::Lua::Bindings::Internal::configError(L, "add_button: expected a table { bg_color, fg_color, size, icon, action }");
+    return Config::Lua::Bindings::Internal::configError(L, "add_button: expected a table { bg_color, fg_color, size, icon, shape, action }");
 
   SOmarchyFloatingHyprButton button;
 
@@ -118,6 +120,18 @@ int newOmarchyFloatingLuaButton(lua_State *L) {
       return Config::Lua::Bindings::Internal::configError(L, "add_button: icon must be a string");
 
     button.icon = lua_tostring(L, -1);
+  }
+
+  {
+    Hyprutils::Utils::CScopeGuard x([L] { lua_pop(L, 1); });
+
+    lua_getfield(L, 1, "shape");
+
+    if (!lua_isnil(L, -1) && !lua_isstring(L, -1))
+      return Config::Lua::Bindings::Internal::configError(L, "add_button: shape must be a string");
+
+    if (lua_isstring(L, -1))
+      button.shape = lua_tostring(L, -1);
   }
 
   {
@@ -193,7 +207,7 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
   g_pOmarchyFloatingGlobalState->config.barTitleEnabled =
       makeShared<Config::Values::CBoolValue>("plugin:hyprbars:bar_title_enabled", "Whether to enable titles in the bar", true);
   g_pOmarchyFloatingGlobalState->config.barAppIcon =
-      makeShared<Config::Values::CBoolValue>("plugin:hyprbars:bar_app_icon", "Whether to show the app's icon before the title", false);
+      makeShared<Config::Values::CBoolValue>("plugin:hyprbars:bar_app_icon", "Whether to show the app's icon in the bar", false);
   g_pOmarchyFloatingGlobalState->config.barBlur =
       makeShared<Config::Values::CBoolValue>("plugin:hyprbars:bar_blur", "Whether to enable blur of the bar", false);
   g_pOmarchyFloatingGlobalState->config.barTextFont = makeShared<Config::Values::CStringValue>("plugin:hyprbars:bar_text_font", "Bar's text font", "Sans");

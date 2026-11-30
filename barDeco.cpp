@@ -941,12 +941,94 @@ SP<Render::ITexture> COmarchyFloatingHyprBar::iconTexture(const float scale) {
   if (!fresh && (!slot->second || slot->second->m_texID != 0))
     return slot->second;
 
-  // An SVG is drawn at the size it will show; any other image is scaled to it.
+  // An SVG is drawn at the size it will show. Any other image loads at its own
+  // size, often 256px, and the GPU shrinking that tenfold samples it without
+  // filtering into jagged edges, so cairo scales it down first.
   const double PX = std::round(iconSize() * scale);
   Hyprgraphics::CImage image(m_szIcon, Vector2D{PX, PX});
-  if (image.success() && image.cairoSurface())
-    slot->second = g_pHyprRenderer->createTexture(image.cairoSurface()->cairo());
+  if (!image.success() || !image.cairoSurface())
+    return slot->second;
+
+  const auto SOURCE = image.cairoSurface()->cairo();
+  const int  WIDTH  = cairo_image_surface_get_width(SOURCE);
+  const int  HEIGHT = cairo_image_surface_get_height(SOURCE);
+  if ((WIDTH == PX && HEIGHT == PX) || WIDTH <= 0 || HEIGHT <= 0) {
+    slot->second = g_pHyprRenderer->createTexture(SOURCE);
+    return slot->second;
+  }
+
+  const auto SCALED = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, PX, PX);
+  const auto CAIRO  = cairo_create(SCALED);
+  // A non-square image keeps its proportions, centered in the square.
+  const double FIT = std::min(PX / WIDTH, PX / HEIGHT);
+  cairo_translate(CAIRO, (PX - WIDTH * FIT) / 2.0, (PX - HEIGHT * FIT) / 2.0);
+  cairo_scale(CAIRO, FIT, FIT);
+  cairo_set_source_surface(CAIRO, SOURCE, 0, 0);
+  cairo_pattern_set_filter(cairo_get_source(CAIRO), CAIRO_FILTER_GOOD);
+  cairo_paint(CAIRO);
+  cairo_destroy(CAIRO);
+  cairo_surface_flush(SCALED);
+
+  slot->second = g_pHyprRenderer->createTexture(SCALED);
+  cairo_surface_destroy(SCALED);
   return slot->second;
+}
+
+// Draws a button's icon when its shape is one the plugin knows, and nothing
+// otherwise, which leaves the button to its icon text. Glyphs come from
+// whichever font has them, so a set of them never quite shares a box, a
+// baseline or a stroke. Drawn, they all sit in one frame with one stroke, laid
+// out in whole physical pixels: a tenth of the button for the stroke, half of
+// it for the frame.
+static SP<Render::ITexture> drawButtonShape(const std::string &shape, const CHyprColor &color, const float buttonSize, const float scale) {
+  const bool MINIMIZE = shape == "minimize", MAXIMIZE = shape == "maximize", TILE = shape == "tile", CLOSE = shape == "close";
+  if (!MINIMIZE && !MAXIMIZE && !TILE && !CLOSE)
+    return nullptr;
+
+  const int SIZE   = std::max(1, static_cast<int>(std::round(buttonSize * scale)));
+  const int STROKE = std::max(1, static_cast<int>(std::round(buttonSize * scale / 20.0)));
+  int       frame  = std::max(STROKE * 3, static_cast<int>(std::round(buttonSize * scale / 2.0)));
+  // The lines through the middle only land on whole pixels in a frame as odd
+  // or as even as the stroke.
+  if ((frame - STROKE) % 2 != 0)
+    frame++;
+  const double ORIGIN = std::floor((SIZE - frame) / 2.0);
+  const double MIDDLE = ORIGIN + frame / 2.0;
+
+  const auto SURFACE = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, SIZE, SIZE);
+  const auto CAIRO   = cairo_create(SURFACE);
+  cairo_set_source_rgba(CAIRO, color.r, color.g, color.b, color.a);
+  cairo_set_line_width(CAIRO, STROKE);
+
+  if (MINIMIZE) {
+    cairo_rectangle(CAIRO, ORIGIN, MIDDLE - STROKE / 2.0, frame, STROKE);
+    cairo_fill(CAIRO);
+  } else if (CLOSE) {
+    // Diagonals reach further than a square's sides look to, so the cross is
+    // drawn a stroke short of the frame all round.
+    const double FROM = ORIGIN + STROKE, TO = ORIGIN + frame - STROKE;
+    cairo_set_line_cap(CAIRO, CAIRO_LINE_CAP_SQUARE);
+    cairo_move_to(CAIRO, FROM, FROM);
+    cairo_line_to(CAIRO, TO, TO);
+    cairo_move_to(CAIRO, TO, FROM);
+    cairo_line_to(CAIRO, FROM, TO);
+    cairo_stroke(CAIRO);
+  } else {
+    cairo_rectangle(CAIRO, ORIGIN + STROKE / 2.0, ORIGIN + STROKE / 2.0, frame - STROKE, frame - STROKE);
+    cairo_stroke(CAIRO);
+    if (TILE) {
+      // A master pane on the left and two stacked on the right.
+      cairo_rectangle(CAIRO, MIDDLE - STROKE / 2.0, ORIGIN, STROKE, frame);
+      cairo_rectangle(CAIRO, MIDDLE, MIDDLE - STROKE / 2.0, frame / 2.0, STROKE);
+      cairo_fill(CAIRO);
+    }
+  }
+
+  cairo_destroy(CAIRO);
+  cairo_surface_flush(SURFACE);
+  const auto TEXTURE = g_pHyprRenderer->createTexture(SURFACE);
+  cairo_surface_destroy(SURFACE);
+  return TEXTURE;
 }
 
 size_t COmarchyFloatingHyprBar::getVisibleButtonCount(Config::INTEGER barButtonPadding, Config::INTEGER barPadding, const Vector2D &bufferSize,
@@ -1058,11 +1140,13 @@ void COmarchyFloatingHyprBar::renderBarButtonsText(Render::CRenderContext &ctx, 
     noScaleOffset += BARBUTTONPADDING + button.size;
 
     auto &iconTex = button.iconTex[static_cast<int>(std::round(scale * 100))];
-    if ((!iconTex || iconTex->m_texID == 0) && !button.icon.empty()) {
+    if ((!iconTex || iconTex->m_texID == 0) && (!button.icon.empty() || !button.shape.empty())) {
       // render icon
       auto fgcol = button.userfg ? button.fgcol : (button.bgcol.r + button.bgcol.g + button.bgcol.b < 1) ? CHyprColor(0xFFFFFFFF) : CHyprColor(0xFF000000);
 
-      iconTex = g_pHyprRenderer->renderText(button.icon, fgcol, std::round(button.size * 0.62 * scale), false, "sans", scaledButtonSize);
+      iconTex = drawButtonShape(button.shape, fgcol, button.size, scale);
+      if (!iconTex && !button.icon.empty())
+        iconTex = g_pHyprRenderer->renderText(button.icon, fgcol, std::round(button.size * 0.62 * scale), false, "sans", scaledButtonSize);
     }
 
     if (!iconTex || iconTex->m_texID == 0)
@@ -1207,15 +1291,9 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
 
   g_pHyprOpenGL->renderRect(ctx, titleBarBox, color, {.round = static_cast<int>(scaledRounding), .roundingPower = PWINDOW->presentation().roundingPower(), .blur = SHOULDBLUR, .blurA = a});
 
-  // render title
-  // The app's name is steadier than a window title, which for a web app is often
-  // just its domain or the page it is on. Windows no launcher claims keep theirs.
-  std::string title = omarchyAppName(PWINDOW->metadata().appID());
-  if (title.empty())
-    title = PWINDOW->metadata().title();
-  // The title is rendered at the monitor's scale. A window dragged between
-  // monitors of different scales is drawn on each, so one texture is kept per
-  // scale; otherwise the title shows at the other monitor's size.
+  // The icon and title are rendered at the monitor's scale. A window dragged
+  // between monitors of different scales is drawn on each, so one texture is
+  // kept per scale; otherwise it shows at the other monitor's size.
   const float visibleButtonsW = visibleButtonsWidth(PWINDOW);
   // The icon takes room from the title, so one coming or going redraws it.
   const std::string icon = g_pOmarchyFloatingGlobalState->config.barAppIcon->value() ? omarchyAppIcon(PWINDOW->metadata().appID()) : "";
@@ -1226,11 +1304,16 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
   }
   const auto ICONTEX = iconTexture(pMonitor->m_scale);
 
-  if (m_szLastTitle != title || m_bWindowSizeChanged || m_bTitleColorChanged || m_fCachedTitleButtonsWidth != visibleButtonsW || ICONCHANGED) {
-    m_titleTexByScale.clear();
-    m_fCachedTitleButtonsWidth = visibleButtonsW;
-  }
   if (ENABLETITLE) {
+    // The app's name is steadier than a window title, which for a web app is often
+    // just its domain or the page it is on. Windows no launcher claims keep theirs.
+    std::string title = omarchyAppName(PWINDOW->metadata().appID());
+    if (title.empty())
+      title = PWINDOW->metadata().title();
+    if (m_szLastTitle != title || m_bWindowSizeChanged || m_bTitleColorChanged || m_fCachedTitleButtonsWidth != visibleButtonsW || ICONCHANGED) {
+      m_titleTexByScale.clear();
+      m_fCachedTitleButtonsWidth = visibleButtonsW;
+    }
     m_szLastTitle = title;
     auto &tex = m_titleTexByScale[static_cast<int>(std::round(pMonitor->m_scale * 100))];
     if (!tex || tex->m_texID == 0) {
@@ -1238,6 +1321,9 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
       tex = m_pTextTex;
     }
     m_pTextTex = tex;
+  } else {
+    m_pTextTex = nullptr;
+    m_titleTexByScale.clear();
   }
 
   if (ROUNDING) {
@@ -1250,7 +1336,8 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
   }
 
   CBox textBox = {titleBarBox.x, titleBarBox.y, (int)BARBUF.x, (int)BARBUF.y};
-  if (ENABLETITLE && m_pTextTex) {
+  const bool SHOWTITLE = ENABLETITLE && m_pTextTex;
+  if (SHOWTITLE || ICONTEX) {
     const auto BARPADDING = g_pOmarchyFloatingGlobalState->config.barPadding->value();
     const auto BARBUTTONPADDING = g_pOmarchyFloatingGlobalState->config.barButtonPadding->value();
     const auto ALIGN = g_pOmarchyFloatingGlobalState->config.barTextAlign->value();
@@ -1260,22 +1347,28 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
     const auto scaledBorderSize = PWINDOW->presentation().borderSize() * pMonitor->m_scale;
     const auto scaledButtonsSize = buttonSizes * pMonitor->m_scale;
     const auto scaledBarPadding = BARPADDING * pMonitor->m_scale;
-    // The icon and the title are placed as one: left with the icon first, or
-    // centered together.
+    const auto scaledIconSize = ICONTEX ? std::round(iconSize() * pMonitor->m_scale) : 0.0;
     const auto scaledIconSpace = ICONTEX ? std::round(iconSpace() * pMonitor->m_scale) : 0.0;
+    // The icon and the title are placed as one: left with the icon first, or
+    // centered together. With the title off, the icon sits on its own.
+    const auto groupWidth = SHOWTITLE ? (m_pTextTex->m_size.x + scaledIconSpace) : scaledIconSize;
     const auto groupOffset = ALIGN == "left" ? std::round(scaledBarPadding + (BUTTONSRIGHT ? 0 : scaledButtonsSize))
-                                             : std::round(((BARBUF.x - scaledBorderSize) / 2.0 - (m_pTextTex->m_size.x + scaledIconSpace) / 2.0));
-    const auto xOffset = groupOffset + scaledIconSpace;
-    const auto yOffset = std::round((BARBUF.y - m_pTextTex->m_size.y) / 2.0);
-    CBox titleBox = {textBox.x + xOffset, textBox.y + yOffset, m_pTextTex->m_size.x, m_pTextTex->m_size.y};
+                                             : std::round((BARBUF.x - scaledBorderSize) / 2.0 - groupWidth / 2.0);
 
     if (ICONTEX) {
-      const auto scaledIconSize = std::round(iconSize() * pMonitor->m_scale);
-      CBox iconBox = {textBox.x + groupOffset, textBox.y + std::round((BARBUF.y - scaledIconSize) / 2.0), scaledIconSize, scaledIconSize};
-      g_pHyprOpenGL->renderTexture(ctx, ICONTEX, iconBox, {.a = a});
+      const auto availableWidth = BARBUF.x - scaledBarPadding * 2 - scaledButtonsSize - (ALIGN != "left" ? scaledButtonsSize : 0);
+      if (availableWidth >= scaledIconSize) {
+        CBox iconBox = {textBox.x + groupOffset, textBox.y + std::round((BARBUF.y - scaledIconSize) / 2.0), scaledIconSize, scaledIconSize};
+        g_pHyprOpenGL->renderTexture(ctx, ICONTEX, iconBox, {.a = a});
+      }
     }
 
-    g_pHyprOpenGL->renderTexture(ctx, m_pTextTex, titleBox, {.a = a});
+    if (SHOWTITLE) {
+      const auto xOffset = groupOffset + scaledIconSpace;
+      const auto yOffset = std::round((BARBUF.y - m_pTextTex->m_size.y) / 2.0);
+      CBox titleBox = {textBox.x + xOffset, textBox.y + yOffset, m_pTextTex->m_size.x, m_pTextTex->m_size.y};
+      g_pHyprOpenGL->renderTexture(ctx, m_pTextTex, titleBox, {.a = a});
+    }
   }
 
   renderBarButtons(ctx, &textBox, pMonitor->m_scale, a);

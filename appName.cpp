@@ -13,7 +13,7 @@ namespace fs = std::filesystem;
 
 namespace {
   struct SEntry {
-    std::string id, name, wmClass, icon;
+    std::string id, name, wmClass, icon, titlebarIcon;
   };
 
   std::vector<SEntry>                          g_entries;
@@ -85,6 +85,13 @@ namespace {
     return "";
   }
 
+  // An entry's icon as a file: the one it names for titlebars when that
+  // resolves, as an icon set may not draw it, and its Icon otherwise.
+  std::string entryIconFile(const SEntry& entry) {
+    const auto file = iconFile(entry.titlebarIcon);
+    return file.empty() ? iconFile(entry.icon) : file;
+  }
+
   // Directory times move when an entry is added, removed or renamed, which is how
   // an installed web app reaches this cache without a Hyprland reload.
   std::vector<fs::file_time_type> stamps(const std::vector<fs::path>& dirs) {
@@ -116,6 +123,8 @@ namespace {
         entry.wmClass = line.substr(15);
       else if (line.starts_with("Icon="))
         entry.icon = line.substr(5);
+      else if (line.starts_with("X-Omarchy-Titlebar-Icon="))
+        entry.titlebarIcon = line.substr(24);
     }
 
     return entry;
@@ -164,7 +173,11 @@ namespace {
     }
   }
 
-  // The entry whose StartupWMClass, or else whose file name, is the class.
+  // The entry whose StartupWMClass, or else whose file name, is the class. A
+  // web app's window is named after the address it opened at, and its entry
+  // names only the window the app starts at, so one opened further into the
+  // app (chrome-app.hey.com__messages_new-Default) goes to the entry whose own
+  // window is on the same host.
   const SEntry* entryFor(const std::string& windowClass) {
     for (const auto& entry : g_entries) {
       if (entry.wmClass == windowClass)
@@ -175,8 +188,19 @@ namespace {
       if (lower(entry.id) == wanted)
         return &entry;
     }
+    if (const auto end = windowClass.find("__"); windowClass.starts_with("chrome-") && end != std::string::npos && end > 7) {
+      const auto host = windowClass.substr(0, end + 2);
+      for (const auto& entry : g_entries) {
+        if (entry.wmClass.starts_with(host))
+          return &entry;
+      }
+    }
     return nullptr;
   }
+}
+
+void omarchyAppCacheInvalidate() {
+  g_loaded = false;
 }
 
 std::string omarchyAppName(const std::string& windowClass) {
@@ -203,10 +227,21 @@ std::string omarchyAppIcon(const std::string& windowClass) {
     return cached->second;
 
   const auto  entry = entryFor(windowClass);
-  std::string file  = iconFile(entry ? entry->icon : "");
+  std::string file  = entry ? entryIconFile(*entry) : "";
   // A window no entry claims may still have an icon named after its class.
   if (file.empty())
     file = iconFile(windowClass);
+  // An org.omarchy.<name> TUI may match its own desktop entry or icon (e.g.
+  // nvim); Omarchy's own windows fall back to the omarchy icon.
+  if (file.empty() && windowClass.starts_with("org.omarchy.")) {
+    const auto suffix = windowClass.substr(12);
+    const auto sub    = entryFor(suffix);
+    file              = sub ? entryIconFile(*sub) : iconFile(suffix);
+    if (file.empty())
+      file = iconFile("omarchy");
+  } else if (file.empty() && lower(windowClass) == "omarchy") {
+    file = iconFile("omarchy");
+  }
 
   g_resolvedIcons[windowClass] = file;
   return file;
