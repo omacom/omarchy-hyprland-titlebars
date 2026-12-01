@@ -41,9 +41,10 @@ int main(void) {
   struct wl_registry *registry = wl_display_get_registry(display);
   const struct wl_registry_listener registry_listener = {global, removed};
   wl_registry_add_listener(registry, &registry_listener, NULL);
-  wl_display_roundtrip(display);
-  if (!compositor || !shm || !wm_base || !deco_manager)
+  if (wl_display_roundtrip(display) < 0)
     return 2;
+  if (!compositor || !shm || !wm_base || !deco_manager)
+    return 3;
 
   const struct xdg_wm_base_listener wm_listener = {wm_ping};
   xdg_wm_base_add_listener(wm_base, &wm_listener, NULL);
@@ -57,20 +58,23 @@ int main(void) {
       zxdg_decoration_manager_v1_get_toplevel_decoration(deco_manager, toplevel);
   zxdg_toplevel_decoration_v1_set_mode(decoration, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
   wl_surface_commit(surface);
-  while (!configured)
-    wl_display_dispatch(display);
+  while (!configured) {
+    if (wl_display_dispatch(display) < 0)
+      return 4;
+  }
 
   int fd = memfd_create("oht-dangling-deco", 0);
   if (fd < 0)
-    return 3;
+    return 5;
   int size = 64 * 64 * 4;
   if (ftruncate(fd, size) < 0)
-    return 4;
+    return 6;
   struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, size);
   struct wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, 64, 64, 64 * 4, WL_SHM_FORMAT_XRGB8888);
   wl_surface_attach(surface, buffer, 0, 0);
   wl_surface_commit(surface);
-  wl_display_roundtrip(display);
+  if (wl_display_roundtrip(display) < 0)
+    return 7;
 
   // Destroy the toplevel before its decoration object so the compositor's
   // xdg-decoration map still holds the destroyed toplevel resource when the
@@ -78,8 +82,10 @@ int main(void) {
   xdg_toplevel_destroy(toplevel);
   xdg_surface_destroy(xdg_surface);
   wl_surface_destroy(surface);
-  wl_display_roundtrip(display);
+  if (wl_display_roundtrip(display) < 0)
+    return 8;
   zxdg_toplevel_decoration_v1_destroy(decoration);
-  wl_display_roundtrip(display);
+  if (wl_display_roundtrip(display) < 0)
+    return 9;
   return 0;
 }
