@@ -400,9 +400,12 @@ void COmarchyFloatingHyprBar::handleUpEvent(Event::SCallbackInfo &info) {
     const bool MOVING = !m_bTouchEv && g_layoutManager->dragController()->mode() == MBIND_MOVE;
     g_layoutManager->endDragTarget();
     m_bDraggingThis = false;
-    if (m_bTouchEv)
+    if (m_bTouchEv) {
       endTouchDrag();
-    else if (MOVING)
+      // A finger can carry the titlebar under a top bar just as the mouse
+      // can; a window the drag tiled again is left alone by this.
+      keepTitlebarReachable();
+    } else if (MOVING)
       keepTitlebarReachable();
 
     LOG(Log::DEBUG, "[hyprbars] Dragging ended on {:x}", (uintptr_t)m_pWindow.lock().get());
