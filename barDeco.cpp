@@ -195,14 +195,35 @@ void COmarchyFloatingHyprBar::onTouchMove(Event::SCallbackInfo &info, ITouch::SM
     return;
 
   if (!m_bDraggingThis) {
-    // Initial setup for dragging a window.
-    (void)Config::Actions::floatWindow(Config::Actions::eTogglableAction::TOGGLE_ACTION_ENABLE, m_pWindow.lock());
+    const auto window = m_pWindow.lock();
+    // Initial setup for dragging a window. Titlebars are drawn on floating
+    // windows, so the window is usually floating already; remember what the
+    // drag changes, so a floating window isn't tiled when it's dropped.
+    m_bTouchFloated = !window->isFloating();
+    m_bTouchPinned = !(window->m_state & Desktop::View::WINDOW_STATE_PINNED);
+    if (m_bTouchFloated)
+      (void)Config::Actions::floatWindow(Config::Actions::eTogglableAction::TOGGLE_ACTION_ENABLE, window);
     // Pin it so you can change workspaces while dragging a window
-    (void)Config::Actions::pinWindow(Config::Actions::eTogglableAction::TOGGLE_ACTION_ENABLE, m_pWindow.lock());
+    if (m_bTouchPinned)
+      (void)Config::Actions::pinWindow(Config::Actions::eTogglableAction::TOGGLE_ACTION_ENABLE, window);
 
     g_layoutManager->beginDragTarget(m_pWindow.lock()->layoutTarget(), MBIND_MOVE);
     m_bDraggingThis = true;
   }
+}
+
+// Unpins and tiles the window only if the touch drag pinned or floated it. A
+// window that was floating already stays where it was dropped.
+void COmarchyFloatingHyprBar::endTouchDrag() {
+  const auto window = m_pWindow.lock();
+  if (validMapped(window)) {
+    if (m_bTouchPinned)
+      (void)Config::Actions::pinWindow(Config::Actions::eTogglableAction::TOGGLE_ACTION_DISABLE, window);
+    if (m_bTouchFloated)
+      (void)Config::Actions::floatWindow(Config::Actions::eTogglableAction::TOGGLE_ACTION_DISABLE, window);
+  }
+  m_bTouchFloated = false;
+  m_bTouchPinned = false;
 }
 
 void COmarchyFloatingHyprBar::handleDownEvent(Event::SCallbackInfo &info, std::optional<ITouch::SDownEvent> touchEvent) {
@@ -244,7 +265,7 @@ void COmarchyFloatingHyprBar::handleDownEvent(Event::SCallbackInfo &info, std::o
 
     if (m_bDraggingThis) {
       if (m_bTouchEv)
-        (void)Config::Actions::floatWindow(Config::Actions::eTogglableAction::TOGGLE_ACTION_DISABLE);
+        endTouchDrag();
       g_layoutManager->endDragTarget();
       LOG(Log::DEBUG, "[hyprbars] Dragging ended on {:x}", (uintptr_t)PWINDOW.get());
     }
@@ -380,7 +401,7 @@ void COmarchyFloatingHyprBar::handleUpEvent(Event::SCallbackInfo &info) {
     g_layoutManager->endDragTarget();
     m_bDraggingThis = false;
     if (m_bTouchEv)
-      (void)Config::Actions::floatWindow(Config::Actions::eTogglableAction::TOGGLE_ACTION_DISABLE);
+      endTouchDrag();
     else if (MOVING)
       keepTitlebarReachable();
 
