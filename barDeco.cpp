@@ -11,6 +11,7 @@
 #include <hyprland/src/helpers/MiscFunctions.hpp>
 #include <hyprland/src/managers/SeatManager.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
+#include <hyprland/src/input/Keys.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/config/ConfigManager.hpp>
 #include <hyprland/src/config/shared/animation/AnimationTree.hpp>
@@ -452,8 +453,9 @@ bool COmarchyFloatingHyprBar::doButtonPress(Config::INTEGER barPadding, Config::
     Vector2D currentPos = Vector2D{(BUTTONSRIGHT ? BARBUF.x - barButtonPadding - b.size - offset : offset), (BARBUF.y - b.size) / 2.0}.floor();
 
     if (VECINRECT(COORDS, currentPos.x, currentPos.y, currentPos.x + b.size + barButtonPadding, currentPos.y + b.size)) {
-      // hit on close
-      Config::Supplementary::executor()->spawn(windowCommand(b.cmd, m_pWindow.lock()));
+      // Alt is read as the button is pressed, not from the last redraw.
+      const bool ALT = b.hasAlt() && static_cast<bool>(g_pInputManager->getModsFromAllKBs() & Input::HL_MODIFIER_ALT);
+      Config::Supplementary::executor()->spawn(windowCommand(ALT ? b.altCmd : b.cmd, m_pWindow.lock()));
       return true;
     }
 
@@ -554,8 +556,8 @@ SP<Render::ITexture> COmarchyFloatingHyprBar::iconTexture(const float scale) {
 // out in whole physical pixels: a tenth of the button for the stroke, half of
 // it for the frame.
 static SP<Render::ITexture> drawButtonShape(const std::string &shape, const CHyprColor &color, const float buttonSize, const float scale) {
-  const bool MINIMIZE = shape == "minimize", MAXIMIZE = shape == "maximize", TILE = shape == "tile", CLOSE = shape == "close";
-  if (!MINIMIZE && !MAXIMIZE && !TILE && !CLOSE)
+  const bool MINIMIZE = shape == "minimize", MAXIMIZE = shape == "maximize", TILE = shape == "tile", CLOSE = shape == "close", SKULL = shape == "skull";
+  if (!MINIMIZE && !MAXIMIZE && !TILE && !CLOSE && !SKULL)
     return nullptr;
 
   const int SIZE   = std::max(1, static_cast<int>(std::round(buttonSize * scale)));
@@ -575,6 +577,29 @@ static SP<Render::ITexture> drawButtonShape(const std::string &shape, const CHyp
 
   if (MINIMIZE) {
     cairo_rectangle(CAIRO, ORIGIN, MIDDLE - STROKE / 2.0, frame, STROKE);
+    cairo_fill(CAIRO);
+  } else if (SKULL) {
+    // A solid skull, its eyes, nose and the gaps between its teeth cut out. It
+    // has no outline to share the others' stroke with, and filled in the frame
+    // alone its eyes would be a pixel or two, so it takes a third more room.
+    const double S = frame * 4.0 / 3.0, X = MIDDLE - S / 2.0, Y = std::floor((SIZE - S) / 2.0);
+    cairo_arc(CAIRO, X + S * 0.5, Y + S * 0.42, S * 0.42, 0, 2 * M_PI);
+    cairo_fill(CAIRO);
+    cairo_rectangle(CAIRO, X + S * 0.26, Y + S * 0.6, S * 0.48, S * 0.4);
+    cairo_fill(CAIRO);
+
+    cairo_set_operator(CAIRO, CAIRO_OPERATOR_CLEAR);
+    cairo_arc(CAIRO, X + S * 0.32, Y + S * 0.46, S * 0.12, 0, 2 * M_PI);
+    cairo_fill(CAIRO);
+    cairo_arc(CAIRO, X + S * 0.68, Y + S * 0.46, S * 0.12, 0, 2 * M_PI);
+    cairo_fill(CAIRO);
+    cairo_move_to(CAIRO, X + S * 0.5, Y + S * 0.6);
+    cairo_line_to(CAIRO, X + S * 0.44, Y + S * 0.72);
+    cairo_line_to(CAIRO, X + S * 0.56, Y + S * 0.72);
+    cairo_close_path(CAIRO);
+    cairo_fill(CAIRO);
+    for (const double TOOTH : {0.42, 0.58})
+      cairo_rectangle(CAIRO, std::round(X + S * TOOTH - STROKE / 2.0), Y + S * 0.84, STROKE, S * 0.16);
     cairo_fill(CAIRO);
   } else if (CLOSE) {
     // Diagonals reach further than a square's sides look to, so the cross is
@@ -644,8 +669,10 @@ void COmarchyFloatingHyprBar::renderBarButtons(Render::CRenderContext &ctx, CBox
 
     if (INACTIVECOLOR > 0) {
       color = m_bWindowHasFocus ? color : configColor(INACTIVECOLOR);
-      if (INVALIDATEICONS && button.userfg)
+      if (INVALIDATEICONS && button.userfg) {
         button.iconTex.clear();
+        button.altIconTex.clear();
+      }
     }
 
     color.a *= a;
@@ -704,14 +731,18 @@ void COmarchyFloatingHyprBar::renderBarButtonsText(Render::CRenderContext &ctx, 
     bool hovering = VECINRECT(COORDS, currentPos.x, currentPos.y, currentPos.x + button.size + BARBUTTONPADDING, currentPos.y + button.size);
     noScaleOffset += BARBUTTONPADDING + button.size;
 
-    auto &iconTex = button.iconTex[static_cast<int>(std::round(scale * 100))];
-    if ((!iconTex || iconTex->m_texID == 0) && (!button.icon.empty() || !button.shape.empty())) {
+    // While Alt is held, a button with an alt variant shows its alt icon.
+    const bool ALT = g_pOmarchyFloatingGlobalState->altHeld && button.hasAlt() && (!button.altShape.empty() || !button.altIcon.empty());
+    const auto &shape = ALT ? button.altShape : button.shape;
+    const auto &icon = ALT ? button.altIcon : button.icon;
+    auto &iconTex = (ALT ? button.altIconTex : button.iconTex)[static_cast<int>(std::round(scale * 100))];
+    if ((!iconTex || iconTex->m_texID == 0) && (!icon.empty() || !shape.empty())) {
       // render icon
       auto fgcol = button.userfg ? button.fgcol : (button.bgcol.r + button.bgcol.g + button.bgcol.b < 1) ? CHyprColor(0xFFFFFFFF) : CHyprColor(0xFF000000);
 
-      iconTex = drawButtonShape(button.shape, fgcol, button.size, scale);
-      if (!iconTex && !button.icon.empty())
-        iconTex = g_pHyprRenderer->renderText(button.icon, fgcol, std::round(button.size * 0.62 * scale), false, "sans", scaledButtonSize);
+      iconTex = drawButtonShape(shape, fgcol, button.size, scale);
+      if (!iconTex && !icon.empty())
+        iconTex = g_pHyprRenderer->renderText(icon, fgcol, std::round(button.size * 0.62 * scale), false, "sans", scaledButtonSize);
     }
 
     if (!iconTex || iconTex->m_texID == 0)

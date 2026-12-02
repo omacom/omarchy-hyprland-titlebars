@@ -15,6 +15,9 @@
 #include <hyprland/src/config/lua/bindings/LuaBindingsInternal.hpp>
 #include <hyprland/src/config/lua/types/LuaConfigColor.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
+#include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
+#include <hyprland/src/managers/input/InputManager.hpp>
+#include <hyprland/src/input/Keys.hpp>
 
 #include <hyprutils/string/VarList.hpp>
 
@@ -68,9 +71,44 @@ static void onUpdateWindowRules(PHLWINDOW window) {
   window->updateWindowData();
 }
 
+// Reads an optional string field of the add_button table into out, leaving it
+// as it is when the field is missing. False when the field isn't a string.
+static bool optionalLuaString(lua_State *L, const char *field, std::string &out) {
+  lua_getfield(L, 1, field);
+  const bool OK = lua_isnil(L, -1) || lua_isstring(L, -1);
+  if (OK && lua_isstring(L, -1))
+    out = lua_tostring(L, -1);
+  lua_pop(L, 1);
+  return OK;
+}
+
+// Alt swaps buttons that have an alt variant, so titlebars redraw whenever it
+// goes down or up. A key event arrives before the keyboard's modifiers take
+// it in, so the check runs once the event has been handled.
+static void onKey() {
+  g_pEventLoopManager->doLater([] {
+    if (!g_pOmarchyFloatingGlobalState)
+      return;
+
+    const bool HELD = static_cast<bool>(g_pInputManager->getModsFromAllKBs() & Input::HL_MODIFIER_ALT);
+    if (HELD == g_pOmarchyFloatingGlobalState->altHeld)
+      return;
+
+    g_pOmarchyFloatingGlobalState->altHeld = HELD;
+    if (std::ranges::none_of(g_pOmarchyFloatingGlobalState->buttons, [](const auto &b) { return b.hasAlt(); }))
+      return;
+
+    for (auto &b : g_pOmarchyFloatingGlobalState->bars) {
+      if (b)
+        b->damageEntire();
+    }
+  });
+}
+
 int newOmarchyFloatingLuaButton(lua_State *L) {
   if (!lua_istable(L, 1))
-    return Config::Lua::Bindings::Internal::configError(L, "add_button: expected a table { bg_color, fg_color, size, icon, shape, action }");
+    return Config::Lua::Bindings::Internal::configError(
+        L, "add_button: expected a table { bg_color, fg_color, size, icon, shape, action, alt_icon, alt_shape, alt_action }");
 
   SOmarchyFloatingHyprButton button;
 
@@ -146,6 +184,13 @@ int newOmarchyFloatingLuaButton(lua_State *L) {
     button.cmd = lua_tostring(L, -1);
   }
 
+  if (!optionalLuaString(L, "alt_action", button.altCmd))
+    return Config::Lua::Bindings::Internal::configError(L, "add_button: alt_action must be a string");
+  if (!optionalLuaString(L, "alt_icon", button.altIcon))
+    return Config::Lua::Bindings::Internal::configError(L, "add_button: alt_icon must be a string");
+  if (!optionalLuaString(L, "alt_shape", button.altShape))
+    return Config::Lua::Bindings::Internal::configError(L, "add_button: alt_shape must be a string");
+
   g_pOmarchyFloatingGlobalState->buttons.push_back(std::move(button));
 
   for (auto &b : g_pOmarchyFloatingGlobalState->bars) {
@@ -175,6 +220,7 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
 
   static auto P = Event::bus()->m_events.window.open.listen([&](PHLWINDOW w) { onNewWindow(w); });
   static auto P3 = Event::bus()->m_events.window.updateRules.listen([&](PHLWINDOW w) { onUpdateWindowRules(w); });
+  static auto P6 = Event::bus()->m_events.input.keyboard.key.listen([&](IKeyboard::SKeyEvent, Event::SCallbackInfo &) { onKey(); });
 
   g_pOmarchyFloatingGlobalState->config.barColor = makeShared<Config::Values::CColorValue>("plugin:hyprbars:bar_color", "Change the bar color", 0x88333333);
   g_pOmarchyFloatingGlobalState->config.textColor = makeShared<Config::Values::CColorValue>("plugin:hyprbars:col.text", "Change the text color", 0xffffffff);
