@@ -85,12 +85,12 @@ static bool optionalLuaString(lua_State *L, const char *field, std::string &out)
 // Alt swaps buttons that have an alt variant, so titlebars redraw whenever it
 // goes down or up. A key event arrives before the keyboard's modifiers take
 // it in, so the check runs once the event has been handled.
-static void onKey() {
-  g_pEventLoopManager->doLater([] {
-    if (!g_pOmarchyFloatingGlobalState)
-      return;
+static bool altIsHeld() { return static_cast<bool>(g_pInputManager->getModsFromAllKBs() & Input::HL_MODIFIER_ALT); }
 
-    const bool HELD = static_cast<bool>(g_pInputManager->getModsFromAllKBs() & Input::HL_MODIFIER_ALT);
+static void onKey() {
+  // A newer check replaces a pending one, which then never runs.
+  g_pOmarchyFloatingGlobalState->altCheck = g_pEventLoopManager->doLaterLock([] {
+    const bool HELD = altIsHeld();
     if (HELD == g_pOmarchyFloatingGlobalState->altHeld)
       return;
 
@@ -214,6 +214,8 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
   }
 
   g_pOmarchyFloatingGlobalState = makeUnique<SOmarchyFloatingGlobalState>();
+  // Alt may already be down as the plugin loads, with no key event to report it.
+  g_pOmarchyFloatingGlobalState->altHeld = altIsHeld();
   g_pOmarchyFloatingGlobalState->nobarRuleIdx = Desktop::Rule::windowEffects()->registerEffect("hyprbars:no_bar");
   g_pOmarchyFloatingGlobalState->barColorRuleIdx = Desktop::Rule::windowEffects()->registerEffect("hyprbars:bar_color");
   g_pOmarchyFloatingGlobalState->titleColorRuleIdx = Desktop::Rule::windowEffects()->registerEffect("hyprbars:title_color");
@@ -307,6 +309,8 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
 }
 
 static void exitOmarchyFloating() {
+  g_pOmarchyFloatingGlobalState->altCheck.reset();
+
   if (g_pOmarchyFloatingGlobalState->topEdgeCursorOwner) {
     g_pOmarchyFloatingGlobalState->topEdgeCursorOwner = nullptr;
     Pointer::Cursor::overrideController->unsetOverride(Pointer::Cursor::CURSOR_OVERRIDE_UNKNOWN);

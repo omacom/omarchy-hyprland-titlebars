@@ -86,7 +86,7 @@ hl.plugin.hyprbars.add_button({
 })
 ```
 
-Without `alt_action`, a button looks and acts the same with Alt held. Alt is read when the button is pressed, so a click always runs what the button shows. An older build ignores the `alt_` fields.
+Without `alt_action`, a button looks and acts the same with Alt held. A click runs whichever variant the button is showing, and an `alt_shape` this build can't draw, without an `alt_icon`, falls back to the button's `icon`. An older build ignores the `alt_` fields.
 
 ## Button hover
 

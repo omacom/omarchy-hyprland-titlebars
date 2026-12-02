@@ -11,7 +11,6 @@
 #include <hyprland/src/helpers/MiscFunctions.hpp>
 #include <hyprland/src/managers/SeatManager.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
-#include <hyprland/src/input/Keys.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/config/ConfigManager.hpp>
 #include <hyprland/src/config/shared/animation/AnimationTree.hpp>
@@ -453,8 +452,8 @@ bool COmarchyFloatingHyprBar::doButtonPress(Config::INTEGER barPadding, Config::
     Vector2D currentPos = Vector2D{(BUTTONSRIGHT ? BARBUF.x - barButtonPadding - b.size - offset : offset), (BARBUF.y - b.size) / 2.0}.floor();
 
     if (VECINRECT(COORDS, currentPos.x, currentPos.y, currentPos.x + b.size + barButtonPadding, currentPos.y + b.size)) {
-      // Alt is read as the button is pressed, not from the last redraw.
-      const bool ALT = b.hasAlt() && static_cast<bool>(g_pInputManager->getModsFromAllKBs() & Input::HL_MODIFIER_ALT);
+      // The Alt state the button is drawn with, so a click runs what it shows.
+      const bool ALT = b.hasAlt() && g_pOmarchyFloatingGlobalState->altHeld;
       Config::Supplementary::executor()->spawn(windowCommand(ALT ? b.altCmd : b.cmd, m_pWindow.lock()));
       return true;
     }
@@ -741,8 +740,11 @@ void COmarchyFloatingHyprBar::renderBarButtonsText(Render::CRenderContext &ctx, 
       auto fgcol = button.userfg ? button.fgcol : (button.bgcol.r + button.bgcol.g + button.bgcol.b < 1) ? CHyprColor(0xFFFFFFFF) : CHyprColor(0xFF000000);
 
       iconTex = drawButtonShape(shape, fgcol, button.size, scale);
-      if (!iconTex && !icon.empty())
-        iconTex = g_pHyprRenderer->renderText(icon, fgcol, std::round(button.size * 0.62 * scale), false, "sans", scaledButtonSize);
+      // An alt shape this build can't draw, with no alt icon, falls back to the
+      // button's own icon rather than leaving a blank button that still acts.
+      const auto &text = !icon.empty() ? icon : button.icon;
+      if (!iconTex && !text.empty())
+        iconTex = g_pHyprRenderer->renderText(text, fgcol, std::round(button.size * 0.62 * scale), false, "sans", scaledButtonSize);
     }
 
     if (!iconTex || iconTex->m_texID == 0)

@@ -9,6 +9,7 @@
 #include <hyprland/src/config/values/types/StringValue.hpp>
 #include <hyprland/src/config/values/types/ColorValue.hpp>
 #include <hyprland/src/config/values/types/FontWeightValue.hpp>
+#include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
 
 inline HANDLE OMARCHY_FLOATING_PHANDLE = nullptr;
 
@@ -45,8 +46,12 @@ struct SOmarchyFloatingGlobalState {
   // The bar whose top-edge resize cursor is showing. The cursor override is
   // global, so only the bar that set it clears it.
   COmarchyFloatingHyprBar *topEdgeCursorOwner = nullptr;
-  // Whether Alt is held, which swaps buttons that have an alt variant.
+  // Whether Alt is held, which swaps buttons that have an alt variant. Both
+  // drawing and clicks read this, so a click runs what the button shows.
   bool altHeld = false;
+  // The pending check of Alt after a key event. Held so that unloading the
+  // plugin cancels it instead of leaving Hyprland a callback into freed code.
+  UP<SEventLoopDoLaterLock> altCheck;
 
   struct {
     SP<Config::Values::CColorValue> barColor, textColor, inactiveBarColor, inactiveButtonColor, buttonBorderColor;
