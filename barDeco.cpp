@@ -1,6 +1,7 @@
 #include "barDeco.hpp"
 
 #include <hyprland/src/Compositor.hpp>
+#include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
 #include <hyprland/src/desktop/state/FocusState.hpp>
 #include <hyprland/src/desktop/state/WindowState.hpp>
 #include <hyprland/src/desktop/state/LayerState.hpp>
@@ -28,16 +29,31 @@
 #include "BarPassElement.hpp"
 #include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
 #include <hyprland/src/pointer/cursor/CursorShapeOverrideController.hpp>
+#include "appColor.hpp"
 #include "appName.hpp"
 #include "decorationMode.hpp"
 #include <hyprgraphics/image/Image.hpp>
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
+#include <drm_fourcc.h>
 
 using namespace Render::GL;
 
 static CHyprColor configColor(Config::INTEGER color) { return CHyprColor{static_cast<uint64_t>(color)}; }
+
+// WCAG relative luminance and contrast ratio, for keeping the title legible
+// on a bar colored like the app.
+static double relativeLuminance(const CHyprColor &c) {
+  const auto LINEAR = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+  return 0.2126 * LINEAR(c.r) + 0.7152 * LINEAR(c.g) + 0.0722 * LINEAR(c.b);
+}
+
+static double contrastRatio(const CHyprColor &a, const CHyprColor &b) {
+  const double LA = relativeLuminance(a), LB = relativeLuminance(b);
+  return (std::max(LA, LB) + 0.05) / (std::min(LA, LB) + 0.05);
+}
 
 static std::string windowCommand(std::string command, const PHLWINDOW &window) {
   // Resolve the decoration owner synchronously. An asynchronously spawned
@@ -71,9 +87,14 @@ COmarchyFloatingHyprBar::COmarchyFloatingHyprBar(PHLWINDOW pWindow) : IHyprWindo
   Animation::mgr()->createAnimation(configColor(g_pOmarchyFloatingGlobalState->config.barColor->value()), m_cRealBarColor,
                                     Config::animationTree()->getAnimationPropertyConfig("border"), pWindow, AVARDAMAGE_NONE);
   m_cRealBarColor->setUpdateCallback([&](auto) { damageEntire(); });
+
+  // Redraws the bar once a held back look at the app's color is due.
+  m_appColorTimer = makeShared<CEventLoopTimer>(std::nullopt, [this](SP<CEventLoopTimer>, void *) { damageEntire(); }, nullptr);
+  g_pEventLoopManager->addTimer(m_appColorTimer);
 }
 
 COmarchyFloatingHyprBar::~COmarchyFloatingHyprBar() {
+  g_pEventLoopManager->removeTimer(m_appColorTimer);
   clearTopEdgeCursor();
   if (g_pOmarchyFloatingGlobalState)
     std::erase(g_pOmarchyFloatingGlobalState->bars, m_self);
@@ -502,7 +523,7 @@ void COmarchyFloatingHyprBar::renderBarTitle(const Vector2D &bufferSize, const f
     return;
   }
 
-  const CHyprColor COLOR = m_bForcedTitleColor.value_or(configColor(COLORVAL));
+  const CHyprColor COLOR = m_bForcedTitleColor.value_or(m_contrastTextColor.value_or(configColor(COLORVAL)));
   m_pTextTex = g_pHyprRenderer->renderText(m_szLastTitle, COLOR, scaledSize, false, FONT, maxWidth, WEIGHT.m_value);
 }
 
@@ -623,6 +644,16 @@ static SP<Render::ITexture> drawButtonShape(const std::string &shape, const CHyp
   return TEXTURE;
 }
 
+// A button's icon is drawn in its own color, or in black or white against its
+// face, unless the title had to change color to read on the app's.
+CHyprColor COmarchyFloatingHyprBar::buttonIconColor(const SOmarchyFloatingHyprButton &button) {
+  if (m_contrastTextColor)
+    return *m_contrastTextColor;
+  if (button.userfg)
+    return button.fgcol;
+  return button.bgcol.r + button.bgcol.g + button.bgcol.b < 1 ? CHyprColor(0xFFFFFFFF) : CHyprColor(0xFF000000);
+}
+
 size_t COmarchyFloatingHyprBar::getVisibleButtonCount(Config::INTEGER barButtonPadding, Config::INTEGER barPadding, const Vector2D &bufferSize,
                                                       const float scale) {
   float availableSpace = bufferSize.x - barPadding * scale * 2;
@@ -690,7 +721,7 @@ void COmarchyFloatingHyprBar::renderBarButtons(Render::CRenderContext &ctx, CBox
 
     // A hovered button lifts its face in its own icon color, which follows any theme.
     if (i < 32 && (m_iButtonHoverState & (1u << i))) {
-      auto hover = button.userfg ? button.fgcol : (button.bgcol.r + button.bgcol.g + button.bgcol.b < 1) ? CHyprColor(0xFFFFFFFF) : CHyprColor(0xFF000000);
+      auto hover = buttonIconColor(button);
       hover.a = 0.18 * a;
       g_pHyprOpenGL->renderRect(ctx, buttonBox, hover, {.round = rounding});
     }
@@ -726,10 +757,11 @@ void COmarchyFloatingHyprBar::renderBarButtonsText(Render::CRenderContext &ctx, 
     bool hovering = HOVERVALID && VECINRECT(COORDS, currentPos.x, currentPos.y, currentPos.x + button.size, currentPos.y + button.size);
     noScaleOffset += BARBUTTONPADDING + button.size;
 
-    auto &iconTex = button.iconTex[static_cast<int>(std::round(scale * 100))];
+    const int SCALEKEY = static_cast<int>(std::round(scale * 100));
+    auto &iconTex = m_contrastTextColor ? m_contrastIconTex[{i, SCALEKEY}] : button.iconTex[SCALEKEY];
     if ((!iconTex || iconTex->m_texID == 0) && (!button.icon.empty() || !button.shape.empty())) {
       // render icon
-      auto fgcol = button.userfg ? button.fgcol : (button.bgcol.r + button.bgcol.g + button.bgcol.b < 1) ? CHyprColor(0xFFFFFFFF) : CHyprColor(0xFF000000);
+      const auto fgcol = buttonIconColor(button);
 
       iconTex = drawButtonShape(button.shape, fgcol, button.size, scale);
       const int iconFontSize = static_cast<int>(std::round(button.size * 0.62 * scale));
@@ -785,22 +817,82 @@ void COmarchyFloatingHyprBar::draw(Render::CRenderContext &ctx, PHLMONITOR pMoni
   if (!PWINDOW->m_ruleApplicator->decorate().valueOrDefault())
     return;
 
-  auto data = COmarchyFloatingBarPassElement::SBarData{m_self, a};
+  sampleAppColor();
+
+  auto data = COmarchyFloatingBarPassElement::SBarData{m_self, a, presentation.fadeAlpha};
   Render::IHyprRenderer::addPassElement(ctx, makeUnique<COmarchyFloatingBarPassElement>(data));
 }
 
-void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR pMonitor, const float &a) {
+// Follows the color along the top of the window's content, looking again
+// whenever the app hands over a new frame. Reading it back waits for the GPU
+// to catch up, so that is a few times a second at most, except for a moment
+// after the window gains or loses focus: an app that recolors itself for that
+// is followed frame by frame as it repaints.
+void COmarchyFloatingHyprBar::sampleAppColor() {
+  const auto PWINDOW = m_pWindow.lock();
+  std::optional<SOmarchyAppPixel> pixel;
+  if (PWINDOW && g_pOmarchyFloatingGlobalState->config.barColorFromApp->value()) {
+    if (const auto SURFACE = PWINDOW->backend().surface(); SURFACE != m_appSurface.lock()) {
+      m_appSurface       = SURFACE;
+      m_appSurfaceCommit = SURFACE ? SURFACE->m_events.commit.listen([this] { m_appColorStale = true; }) : nullptr;
+      m_appColorStale    = true;
+    }
+
+    const auto NOW = Time::steadyNow();
+    if (const bool FOCUSED = PWINDOW == Desktop::focusState()->window(); FOCUSED != m_appColorFocused) {
+      m_appColorFocused = FOCUSED;
+      m_lastFocusChange = NOW;
+    }
+
+    if (!m_appColorStale)
+      return;
+
+    const bool RECOLORING = NOW - m_lastFocusChange < std::chrono::seconds(1);
+    if (const auto DUE = m_lastAppColorSample + std::chrono::milliseconds(250); !RECOLORING && NOW < DUE) {
+      m_appColorTimer->updateTimeout(DUE - NOW);
+      return;
+    }
+
+    m_appColorStale      = false;
+    m_lastAppColorSample = NOW;
+    pixel                = omarchyAppPixel(PWINDOW);
+  } else
+    m_appColorStale = true;
+
+  if (pixel == m_appPixel)
+    return;
+
+  m_appPixel    = pixel;
+  m_appPixelTex = nullptr;
+  damageEntire();
+}
+
+std::optional<CHyprColor> COmarchyFloatingHyprBar::appColor() {
+  if (!m_appPixel || m_bForcedBarColor)
+    return std::nullopt;
+  return m_appPixel->color();
+}
+
+bool COmarchyFloatingHyprBar::blursLikeWindow() {
+  const auto PWINDOW = m_pWindow.lock();
+  return PWINDOW && appColor() && PWINDOW->shouldBlur();
+}
+
+bool COmarchyFloatingHyprBar::shouldBlur(const CHyprColor &color) {
+  static auto PENABLEBLURGLOBAL = CConfigValue<Config::BOOL>("decoration:blur:enabled");
+  return (g_pOmarchyFloatingGlobalState->config.barBlur->value() || blursLikeWindow()) && *PENABLEBLURGLOBAL && color.a < 1.F;
+}
+
+void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR pMonitor, const float &a, const float &fadeA) {
   const auto PWINDOW = m_pWindow.lock();
   if (!PWINDOW || !pMonitor)
     return;
 
-  static auto PENABLEBLURGLOBAL = CConfigValue<Config::BOOL>("decoration:blur:enabled");
   const auto BARCOLOR = g_pOmarchyFloatingGlobalState->config.barColor->value();
   const auto HEIGHT = g_pOmarchyFloatingGlobalState->config.barHeight->value();
   const auto PRECEDENCE = g_pOmarchyFloatingGlobalState->config.barPrecedenceOverBorder->value();
   const auto ALIGNBUTTONS = g_pOmarchyFloatingGlobalState->config.barButtonsAlignment->value();
   const auto ENABLETITLE = g_pOmarchyFloatingGlobalState->config.barTitleEnabled->value();
-  const auto ENABLEBLUR = g_pOmarchyFloatingGlobalState->config.barBlur->value();
   const auto INACTIVECOLOR = g_pOmarchyFloatingGlobalState->config.inactiveButtonColor->value();
 
   if (INACTIVECOLOR > 0) {
@@ -810,15 +902,33 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
 
   const auto INACTIVEBAR = g_pOmarchyFloatingGlobalState->config.inactiveBarColor->value();
   const auto baseColor = PWINDOW != Desktop::focusState()->window() && INACTIVEBAR != 0 ? INACTIVEBAR : BARCOLOR;
-  const CHyprColor DEST_COLOR = m_bForcedBarColor.value_or(configColor(baseColor));
-  if (DEST_COLOR != m_cRealBarColor->goal())
+  const auto       APPCOLOR   = appColor();
+  const CHyprColor DEST_COLOR = m_bForcedBarColor.value_or(APPCOLOR.value_or(configColor(baseColor)));
+  // The app's color is taken as the app shows it, with no fade of the bar's
+  // own trailing behind.
+  if (APPCOLOR && DEST_COLOR == *APPCOLOR && DEST_COLOR != m_cRealBarColor->value())
+    m_cRealBarColor->setValueAndWarp(DEST_COLOR);
+  else if (DEST_COLOR != m_cRealBarColor->goal())
     *m_cRealBarColor = DEST_COLOR;
+
+  // The theme's title color stays wherever it reads on the app's color, and
+  // gives way to near black or near white where it doesn't.
+  std::optional<CHyprColor> contrastText;
+  if (APPCOLOR && !m_bForcedTitleColor && contrastRatio(configColor(g_pOmarchyFloatingGlobalState->config.textColor->value()), *APPCOLOR) < 3.0) {
+    const CHyprColor DARK{0.12, 0.12, 0.12, 1.0}, LIGHT{0.94, 0.94, 0.94, 1.0};
+    contrastText = contrastRatio(DARK, *APPCOLOR) >= contrastRatio(LIGHT, *APPCOLOR) ? DARK : LIGHT;
+  }
+  if (contrastText != m_contrastTextColor) {
+    m_contrastTextColor = contrastText;
+    m_contrastIconTex.clear();
+    m_bTitleColorChanged = true;
+  }
 
   CHyprColor color = m_cRealBarColor->value();
 
   color.a *= a;
   const bool BUTTONSRIGHT = ALIGNBUTTONS != "left";
-  const bool SHOULDBLUR = ENABLEBLUR && *PENABLEBLURGLOBAL && !ctx.m_renderingSnapshot && color.a < 1.F;
+  const bool SHOULDBLUR = !ctx.m_renderingSnapshot && shouldBlur(color);
 
   if (HEIGHT < 1) {
     if (m_iLastHeight != HEIGHT) {
@@ -865,9 +975,17 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
   // blur the backdrop before building the stencil that cuts out the window.
   CBox blurBox = titleBarBox;
   ctx.m_data.renderModif.applyToBox(blurBox);
+  // A bar in the app's color is part of the window's look, so what is behind
+  // it is blurred as Hyprland blurs what is behind the window: the blur's
+  // radius scales with the window's opacity, and the blurred background is
+  // laid down at the window's fade alone (or with its opacity too, when
+  // decoration:blur:ignore_opacity is off).
+  static auto PIGNOREOPACITY = CConfigValue<Config::BOOL>("decoration:blur:ignore_opacity");
+  const bool LIKEWINDOW = SHOULDBLUR && blursLikeWindow();
+  const float blurA = LIKEWINDOW && *PIGNOREOPACITY ? fadeA : a;
   CRegion blurDamage;
   SP<Render::ITexture> blurredBG;
-  if (SHOULDBLUR && ROUNDING && !ctx.m_data.damage.empty()) {
+  if (SHOULDBLUR && (ROUNDING || LIKEWINDOW) && !ctx.m_data.damage.empty()) {
     blurDamage = ctx.m_data.damage;
     blurDamage.intersect(blurBox);
     if (!blurDamage.empty()) {
@@ -878,8 +996,12 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
             .radius        = std::clamp(static_cast<float>(scaledRounding), 0.F, static_cast<float>(std::min(blurBox.w, blurBox.h)) * 0.5F),
             .roundingPower = PWINDOW->presentation().roundingPower(),
         };
-      if (const auto blurredFB = g_pHyprRenderer->blurMainFramebuffer(ctx, a, blurDamage, {.patternBox = blurBox, .shape = shape}))
-        blurredBG = blurredFB->getTexture();
+      if (LIKEWINDOW && g_pHyprRenderer->shouldUseNewBlurOptimizations(ctx, nullptr, PWINDOW))
+        blurredBG = g_pHyprRenderer->getBlurTexture(ctx);
+      if (!blurredBG) {
+        if (const auto blurredFB = g_pHyprRenderer->blurMainFramebuffer(ctx, a, blurDamage, {.patternBox = blurBox, .owner = LIKEWINDOW ? PWINDOW : nullptr, .shape = shape}))
+          blurredBG = blurredFB->getTexture();
+      }
     }
   }
 
@@ -908,6 +1030,9 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
     glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
   }
 
+  const int  ROUND = static_cast<int>(scaledRounding);
+  const auto POWER = PWINDOW->presentation().roundingPower();
+
   if (blurredBG && blurredBG->m_size.x > 0 && blurredBG->m_size.y > 0) {
     const auto savedRenderModif = ctx.m_data.renderModif;
     ctx.m_data.renderModif = {};
@@ -916,9 +1041,9 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
     g_pHyprOpenGL->renderTexture(ctx, blurredBG, blurBox,
                                  {
                                      .damage                      = &blurDamage,
-                                     .a                           = a,
-                                     .round                       = static_cast<int>(scaledRounding),
-                                     .roundingPower               = PWINDOW->presentation().roundingPower(),
+                                     .a                           = blurA,
+                                     .round                       = ROUND,
+                                     .roundingPower               = POWER,
                                      .allowCustomUV               = true,
                                      .allowDim                    = false,
                                      .noAA                        = false,
@@ -928,8 +1053,20 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
     ctx.m_data.renderModif = savedRenderModif;
   }
 
-  g_pHyprOpenGL->renderRect(ctx, titleBarBox, color,
-                            {.round = static_cast<int>(scaledRounding), .roundingPower = PWINDOW->presentation().roundingPower(), .blur = SHOULDBLUR && !ROUNDING, .blurA = a});
+  // Settled on the app's color, that color is the window's own pixel, drawn
+  // through the same texture path the window is, so the two come out of the
+  // GPU the same to the last bit; a rectangle in that color rounds a little
+  // differently.
+  const bool SETTLED = APPCOLOR && DEST_COLOR == *APPCOLOR && !m_cRealBarColor->isBeingAnimated() && (LIKEWINDOW || !SHOULDBLUR);
+  if (SETTLED && (!m_appPixelTex || m_appPixelTex->m_texID == 0)) {
+    auto rgba     = m_appPixel->rgba;
+    m_appPixelTex = g_pHyprRenderer->createTexture(DRM_FORMAT_ABGR8888, rgba.data(), 4, Vector2D{1, 1}, false, m_appPixel->opaque);
+  }
+
+  if (SETTLED && m_appPixelTex)
+    g_pHyprOpenGL->renderTexture(ctx, m_appPixelTex, titleBarBox, {.a = a, .round = ROUND, .roundingPower = POWER});
+  else
+    g_pHyprOpenGL->renderRect(ctx, titleBarBox, color, {.round = ROUND, .roundingPower = POWER, .blur = SHOULDBLUR && !ROUNDING && !LIKEWINDOW, .blurA = a});
 
   // The icon and title are rendered at the monitor's scale. A window dragged
   // between monitors of different scales is drawn on each, so one texture is
@@ -1032,6 +1169,28 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
   }
 }
 
+CRegion COmarchyFloatingHyprBar::shadowCutout(Render::CRenderContext &ctx, const Render::SWindowRenderPresentation &presentation) {
+  const auto PWINDOW  = m_pWindow.lock();
+  const auto PMONITOR = ctx.m_data.pMonitor.lock();
+  if (!PWINDOW || !PMONITOR || !appColor() || m_hidden || !g_pOmarchyFloatingGlobalState->config.enabled->value() ||
+      g_pOmarchyFloatingGlobalState->config.barHeight->value() < 1 || !PWINDOW->m_ruleApplicator->decorate().valueOrDefault())
+    return {};
+
+  CBox box = assignedBoxGlobal();
+  if (box.w < 1 || box.h < 1)
+    return {};
+  box.translate(-PMONITOR->m_position + presentation.floatingOffset).scale(PMONITOR->m_scale).round();
+  ctx.m_data.renderModif.applyToBox(box);
+
+  // The bar's top corners are rounded like the window's, and the shadow
+  // still shows past them.
+  const double ROUNDING = std::round(PWINDOW->presentation().rounding() * PMONITOR->m_scale);
+  const double R        = std::min({ROUNDING, box.w / 2.0, box.h});
+  CRegion cut{CBox{box.x + R, box.y, box.w - 2 * R, box.h}};
+  cut.add(CBox{box.x, box.y + R, box.w, box.h - R});
+  return cut;
+}
+
 eDecorationType COmarchyFloatingHyprBar::getDecorationType() { return DECORATION_CUSTOM; }
 
 void COmarchyFloatingHyprBar::updateWindow(PHLWINDOW pWindow) {
@@ -1044,6 +1203,8 @@ void COmarchyFloatingHyprBar::onConfigReloaded() {
   m_pTextTex = nullptr;
   m_titleTexByScale.clear();
   m_iconTexByScale.clear();
+  m_contrastIconTex.clear();
+  m_appColorStale = true;
 
   g_pDecorationPositioner->repositionDeco(this);
 

@@ -24,6 +24,7 @@ These are in addition to the upstream `plugin.hyprbars` titlebar settings.
 | --- | --- | --- |
 | `enabled` | false | Upstream defaults to true. Off here, so a plugin left loaded after the config stops configuring it draws nothing. |
 | `bar_app_icon` | false | Shows the app's icon in the titlebar, with the title or on its own when `bar_title_enabled` is false. Unclaimed `org.omarchy.*` windows fall back to the `omarchy` icon; windows without an icon stay blank. |
+| `bar_color_from_app` | true | Colors the bar like the top of the window's own content, sampled from its buffer a few times a second, so the bar runs into the app whatever it draws. On a see-through window the bar blurs what is behind it as the window does, and the window's shadow stays out from under it, so the two meet without a seam. Where the title color would not read on the bar, the title and button icons turn near black or near white. A `hyprbars:bar_color` rule still wins. |
 | `bar_color_inactive` | transparent | Inactive titlebar color; transparent falls back to `bar_color`. |
 | `workspace_tag` | empty | When set, titlebars apply only to floating windows with this tag. Removing the tag or tiling the window immediately releases titlebar space. |
 

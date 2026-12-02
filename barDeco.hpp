@@ -12,6 +12,10 @@
 #include <hyprland/src/helpers/AnimatedVariable.hpp>
 #include <hyprland/src/helpers/time/Time.hpp>
 #include <hyprland/src/helpers/signal/Signal.hpp>
+#include <hyprland/src/managers/eventLoop/EventLoopTimer.hpp>
+#include <hyprland/src/protocols/core/Compositor.hpp>
+
+#include "appColor.hpp"
 #include "globals.hpp"
 
 #define private public
@@ -51,6 +55,10 @@ public:
   void updateRules();
   void onConfigReloaded();
 
+  // Where a bar in the app's color sits in the render target, for keeping the
+  // window's shadow from drawing under it. Empty for any other bar.
+  CRegion shadowCutout(Render::CRenderContext &ctx, const Render::SWindowRenderPresentation &presentation);
+
   WP<COmarchyFloatingHyprBar> m_self;
 
 private:
@@ -79,6 +87,22 @@ private:
   bool m_bWindowHasFocus = false;
   std::optional<CHyprColor> m_bForcedBarColor;
   std::optional<CHyprColor> m_bForcedTitleColor;
+  // The pixel along the top of the window's content the bar takes its color
+  // from, when bar_color_from_app is on, and a 1x1 texture of it to draw.
+  std::optional<SOmarchyAppPixel> m_appPixel;
+  SP<Render::ITexture> m_appPixelTex;
+  WP<CWLSurfaceResource> m_appSurface;
+  CHyprSignalListener m_appSurfaceCommit;
+  bool m_appColorStale = true;
+  Time::steady_tp m_lastAppColorSample{};
+  SP<CEventLoopTimer> m_appColorTimer;
+  Time::steady_tp m_lastFocusChange{};
+  bool m_appColorFocused = false;
+  // The title color, when the configured one doesn't read on the app's, and
+  // button icons in it, keyed by button and scale x100: the ones in a button's
+  // own color are shared by every bar.
+  std::optional<CHyprColor> m_contrastTextColor;
+  std::map<std::pair<size_t, int>, SP<Render::ITexture>> m_contrastIconTex;
 
   Time::steady_tp m_lastMouseDown{};
 
@@ -86,7 +110,15 @@ private:
 
   Vector2D cursorRelativeToBar();
 
-  void renderPass(Render::CRenderContext &ctx, PHLMONITOR, float const &a);
+  void renderPass(Render::CRenderContext &ctx, PHLMONITOR, float const &a, float const &fadeA);
+  void sampleAppColor();
+  // The app's color, unless a bar_color rule overrides it.
+  std::optional<CHyprColor> appColor();
+  // Whether the bar, drawn in color (already faded), blurs what is behind it.
+  // A bar in the app's color blurs as its window does.
+  bool shouldBlur(const CHyprColor &color);
+  bool blursLikeWindow();
+  CHyprColor buttonIconColor(const SOmarchyFloatingHyprButton &button);
   void renderBarTitle(const Vector2D &bufferSize, const float scale);
   SP<Render::ITexture> iconTexture(const float scale);
   float iconSize();
