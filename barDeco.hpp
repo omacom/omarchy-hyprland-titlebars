@@ -118,6 +118,7 @@ private:
   // A bar in the app's color blurs as its window does.
   bool shouldBlur(const CHyprColor &color);
   bool blursLikeWindow();
+  bool       buttonFollowsContrast(const SOmarchyFloatingHyprButton &button);
   CHyprColor buttonIconColor(const SOmarchyFloatingHyprButton &button);
   void renderBarTitle(const Vector2D &bufferSize, const float scale);
   SP<Render::ITexture> iconTexture(const float scale);
