@@ -644,10 +644,17 @@ static SP<Render::ITexture> drawButtonShape(const std::string &shape, const CHyp
   return TEXTURE;
 }
 
+// A button whose face is mostly see-through shows the bar behind its icon, so
+// its icon follows the title when the title had to change color to read on
+// the app's. A button with a face of its own keeps an icon that reads on it.
+bool COmarchyFloatingHyprBar::buttonFollowsContrast(const SOmarchyFloatingHyprButton &button) {
+  return m_contrastTextColor && button.bgcol.a < 0.5;
+}
+
 // A button's icon is drawn in its own color, or in black or white against its
-// face, unless the title had to change color to read on the app's.
+// face, unless it sits on the bar and the title had to change color.
 CHyprColor COmarchyFloatingHyprBar::buttonIconColor(const SOmarchyFloatingHyprButton &button) {
-  if (m_contrastTextColor)
+  if (buttonFollowsContrast(button))
     return *m_contrastTextColor;
   if (button.userfg)
     return button.fgcol;
@@ -758,7 +765,7 @@ void COmarchyFloatingHyprBar::renderBarButtonsText(Render::CRenderContext &ctx, 
     noScaleOffset += BARBUTTONPADDING + button.size;
 
     const int SCALEKEY = static_cast<int>(std::round(scale * 100));
-    auto &iconTex = m_contrastTextColor ? m_contrastIconTex[{i, SCALEKEY}] : button.iconTex[SCALEKEY];
+    auto &iconTex = buttonFollowsContrast(button) ? m_contrastIconTex[{i, SCALEKEY}] : button.iconTex[SCALEKEY];
     if ((!iconTex || iconTex->m_texID == 0) && (!button.icon.empty() || !button.shape.empty())) {
       // render icon
       const auto fgcol = buttonIconColor(button);
@@ -831,7 +838,8 @@ void COmarchyFloatingHyprBar::draw(Render::CRenderContext &ctx, PHLMONITOR pMoni
 void COmarchyFloatingHyprBar::sampleAppColor() {
   const auto PWINDOW = m_pWindow.lock();
   std::optional<SOmarchyAppPixel> pixel;
-  if (PWINDOW && g_pOmarchyFloatingGlobalState->config.barColorFromApp->value()) {
+  // A bar_color rule decides the color, so the app's is not read back at all.
+  if (PWINDOW && g_pOmarchyFloatingGlobalState->config.barColorFromApp->value() && !m_bForcedBarColor) {
     if (const auto SURFACE = PWINDOW->backend().surface(); SURFACE != m_appSurface.lock()) {
       m_appSurface       = SURFACE;
       m_appSurfaceCommit = SURFACE ? SURFACE->m_events.commit.listen([this] { m_appColorStale = true; }) : nullptr;
@@ -1182,12 +1190,24 @@ CRegion COmarchyFloatingHyprBar::shadowCutout(Render::CRenderContext &ctx, const
   box.translate(-PMONITOR->m_position + presentation.floatingOffset).scale(PMONITOR->m_scale).round();
   ctx.m_data.renderModif.applyToBox(box);
 
-  // The bar's top corners are rounded like the window's, and the shadow
-  // still shows past them.
-  const double ROUNDING = std::round(PWINDOW->presentation().rounding() * PMONITOR->m_scale);
-  const double R        = std::min({ROUNDING, box.w / 2.0, box.h});
-  CRegion cut{CBox{box.x + R, box.y, box.w - 2 * R, box.h}};
-  cut.add(CBox{box.x, box.y + R, box.w, box.h - R});
+  // The bar's top corners are rounded as the bar is drawn (renderBar), and
+  // the shadow still shows past them, so the cut follows that curve row by
+  // row: |dx|^p + |dy|^p <= R^p, p being the window's rounding power.
+  const bool   PRECEDENCE = g_pOmarchyFloatingGlobalState->config.barPrecedenceOverBorder->value();
+  const auto   ROUNDING   = PWINDOW->presentation().rounding() + (PRECEDENCE ? 0 : PWINDOW->presentation().borderSize());
+  const double SCALED     = ROUNDING > 0 ? std::max(0.0, static_cast<double>(ROUNDING * PMONITOR->m_scale - 2)) : 0.0;
+  const double R          = std::min({std::floor(SCALED), std::floor(box.w / 2.0), std::floor(box.h)});
+  const double POWER      = std::max(1.0, static_cast<double>(PWINDOW->presentation().roundingPower()));
+  CRegion      cut{CBox{box.x, box.y + R, box.w, box.h - R}};
+  for (int row = 0; row < static_cast<int>(R); ++row) {
+    // Inset of the curve at the middle of this row, rounded out so the cut
+    // never reaches past the bar's edge.
+    const double DY    = R - row - 0.5;
+    const double DX    = std::pow(std::max(0.0, std::pow(R, POWER) - std::pow(DY, POWER)), 1.0 / POWER);
+    const double INSET = std::ceil(R - DX);
+    if (box.w - 2 * INSET > 0)
+      cut.add(CBox{box.x + INSET, box.y + row, box.w - 2 * INSET, 1});
+  }
   return cut;
 }
 
