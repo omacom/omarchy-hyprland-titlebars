@@ -27,6 +27,19 @@ with tempfile.TemporaryDirectory(prefix='oht-') as scratch:
   for kind, target in [('client-header', 'pointer-protocol.h'), ('private-code', 'pointer-protocol.c')]:
     subprocess.run(['wayland-scanner', kind, str(source / 'wlr-virtual-pointer-unstable-v1.xml'), str(scratch / target)], check=True)
   subprocess.run(['cc', str(source / 'pointer.c'), str(scratch / 'pointer-protocol.c'), '-I', str(scratch), '-lwayland-client', '-o', str(scratch / 'pointer')], check=True)
+  protocols = Path(subprocess.check_output(['pkg-config', '--variable=pkgdatadir', 'wayland-protocols'], text=True).strip())
+  for xml, stem in [
+    (protocols / 'stable/xdg-shell/xdg-shell.xml', 'xdg-shell-protocol'),
+    (protocols / 'unstable/xdg-decoration/xdg-decoration-unstable-v1.xml', 'xdg-decoration-protocol'),
+  ]:
+    for kind, ext in [('client-header', '.h'), ('private-code', '.c')]:
+      subprocess.run(['wayland-scanner', kind, str(xml), str(scratch / f'{stem}{ext}')], check=True)
+  subprocess.run([
+    'cc', str(source / 'dangling-decoration.c'),
+    str(scratch / 'xdg-shell-protocol.c'),
+    str(scratch / 'xdg-decoration-protocol.c'),
+    '-I', str(scratch), '-lwayland-client', '-o', str(scratch / 'dangling-decoration'),
+  ], check=True)
   unconfigured = scratch / 'unconfigured'
   follows = scratch / 'follows'
   # A desktop entry of the test window's own, with an icon in one flat color
@@ -211,10 +224,17 @@ end
     assert top_when_maximized(framed[0]['address']) <= 12, 'a window drawing its own decorations got a bar'
     own.terminate()
     own.wait(timeout=5)
+    # A client that destroys its xdg_toplevel before its decoration object
+    # (or dies mid-teardown during wl_client_destroy) leaves a stale key in
+    # Hyprland's xdg-decoration table while onUnmap refreshes decorations.
+    subprocess.run([str(scratch / 'dangling-decoration')], env=env, check=True, timeout=10)
+    time.sleep(.2)
+    assert compositor.poll() is None, 'compositor crashed when toplevel was destroyed before its decoration'
+    assert client()
     follows.unlink()
     ctl('reload')
     time.sleep(.3)
-    print('PASS: no_bar = "csd" follows the decorations a window asks for', flush=True)
+    print('PASS: no_bar = "csd" follows the decorations a window asks for and survives out-of-order teardown', flush=True)
 
     # The app's icon is drawn before the title only when asked for, and stays
     # visible on its own when titles are disabled. The bar pads its content
