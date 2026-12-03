@@ -75,7 +75,8 @@ COmarchyFloatingHyprBar::COmarchyFloatingHyprBar(PHLWINDOW pWindow) : IHyprWindo
 
 COmarchyFloatingHyprBar::~COmarchyFloatingHyprBar() {
   clearTopEdgeCursor();
-  std::erase(g_pOmarchyFloatingGlobalState->bars, m_self);
+  if (g_pOmarchyFloatingGlobalState)
+    std::erase(g_pOmarchyFloatingGlobalState->bars, m_self);
 }
 
 SDecorationPositioningInfo COmarchyFloatingHyprBar::getPositioningInfo() {
@@ -337,6 +338,8 @@ void COmarchyFloatingHyprBar::updateTopEdgeCursor() {
 }
 
 void COmarchyFloatingHyprBar::clearTopEdgeCursor() {
+  if (!g_pOmarchyFloatingGlobalState)
+    return;
   auto &owner = g_pOmarchyFloatingGlobalState->topEdgeCursorOwner;
   if (owner != this)
     return;
@@ -759,7 +762,7 @@ void COmarchyFloatingHyprBar::draw(Render::CRenderContext &ctx, PHLMONITOR pMoni
   if (!PWINDOW->m_ruleApplicator->decorate().valueOrDefault())
     return;
 
-  auto data = COmarchyFloatingBarPassElement::SBarData{this, a};
+  auto data = COmarchyFloatingBarPassElement::SBarData{m_self, a};
   Render::IHyprRenderer::addPassElement(ctx, makeUnique<COmarchyFloatingBarPassElement>(data));
 }
 
