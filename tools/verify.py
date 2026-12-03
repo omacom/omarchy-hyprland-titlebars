@@ -579,12 +579,13 @@ end
       ctl('dispatch', f'hl.dsp.window.move({{ x = 60, y = 320, window = "address:{third_address}" }})')
       ctl('dispatch', f'hl.dsp.focus({{ window = "address:{third_address}" }})')
       time.sleep(.25)
-      held = subprocess.Popen([str(scratch / 'pointer'), '1280', '800'], stdin=subprocess.PIPE, text=True, env=env)
+      held = spawn_client([str(scratch / 'pointer'), '1280', '800'], stdin=subprocess.PIPE, text=True)
       held.stdin.write('move 180 305\nwait 100\ndown\nwait 600\nup\nwait 100\n')
       held.stdin.close()
       time.sleep(.35)
       ctl('dispatch', f'hl.dsp.focus({{ window = "address:{second_address}" }})')
-      held.wait(timeout=10)
+      assert held.wait(timeout=10) == 0, 'pointer helper failed'
+      stop_client(held)
       pointer(['move 300 500', 'wait 100', 'down', 'wait 80', 'up', 'wait 400'])
     times = [int(t) for t in re.findall(r'wl_pointer#\d+\.button\(\d+, (\d+), 272, \d\)', pressed.read_text(errors='replace'))]
     assert len(times) >= 2 and times[-1] - times[-2] < 300, times
