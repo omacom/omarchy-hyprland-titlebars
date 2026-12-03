@@ -145,9 +145,20 @@ jobs:
             tmpfs_size=2g
           fi
 
+          mkdir -p "$RUNNER_TEMP/verify-artifacts"
           cat >"$RUNNER_TEMP/verify-in-vm.sh" <<'GUEST'
           #!/bin/bash
           set -euo pipefail
+          exec 3>&1 1>&2
+          dump_artifacts() {
+            local rc=$?
+            if [[ -d /tmp/verify-art ]]; then
+              tar -cf - -C /tmp/verify-art . >&3 || echo "warning: failed to pack /tmp/verify-art" >&2
+            fi
+            exit "$rc"
+          }
+          trap dump_artifacts EXIT
+
           cd /tmp/titlebars-src
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
 
@@ -188,6 +199,7 @@ jobs:
           docker run --rm --device /dev/kvm \
             --tmpfs "/tmp:rw,nosuid,nodev,size=$tmpfs_size" \
             -v "$PWD:/w:ro" -v "$RUNNER_TEMP:/s:ro" -v "$IMAGE_DIR:/image:ro" \
+            -v "$RUNNER_TEMP/verify-artifacts:/out" \
             -e VM_STATE_DIR=/tmp -e SMP="$smp" -e MEM="$mem" \
             -e QEMU_PREBUILT="$QEMU_PREBUILT" \
             "$QEMU_IMAGE" bash -euo pipefail -c '
@@ -206,8 +218,26 @@ jobs:
                 exit 1
               fi
               sed "s/-device virtio-vga/-device VGA/" /image/vm-boot >/tmp/vm-boot-vga
-              tar -cf - --exclude=.git -C /w . -C /s verify-in-vm.sh | bash /tmp/vm-boot-vga /image "rm -rf /tmp/titlebars-src && mkdir -p /tmp/titlebars-src && tar -xf - -C /tmp/titlebars-src && bash /tmp/titlebars-src/verify-in-vm.sh"
+              rc=0
+              tar -cf - --exclude=.git -C /w . -C /s verify-in-vm.sh \
+                | bash /tmp/vm-boot-vga /image "rm -rf /tmp/titlebars-src && mkdir -p /tmp/titlebars-src && tar -xf - -C /tmp/titlebars-src && bash /tmp/titlebars-src/verify-in-vm.sh" \
+                >/tmp/verify-art.tar || rc=$?
+              if [[ -s /tmp/verify-art.tar ]]; then
+                tar -xf /tmp/verify-art.tar -C /out || echo "warning: failed to extract verify artifacts" >&2
+                chmod -R a+rX /out || true
+              fi
+              exit "$rc"
             '
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: failure()
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          name: verify-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verify-artifacts/
+          if-no-files-found: ignore
+          retention-days: 14
 
   verify-lockfile:
     name: verify-lockfile
