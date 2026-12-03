@@ -175,11 +175,6 @@ int newOmarchyFloatingLuaButton(lua_State *L) {
 
   g_pOmarchyFloatingGlobalState->buttons.push_back(std::move(button));
 
-  for (auto &b : g_pOmarchyFloatingGlobalState->bars) {
-    if (const auto bar = b.lock())
-      bar->m_bButtonsDirty = true;
-  }
-
   return 0;
 }
 
