@@ -1,4 +1,5 @@
 #pragma once
+#include <hyprland/src/helpers/memory/Memory.hpp>
 #include <hyprland/src/render/pass/PassElement.hpp>
 
 class COmarchyFloatingHyprBar;
@@ -6,7 +7,7 @@ class COmarchyFloatingHyprBar;
 class COmarchyFloatingBarPassElement : public IPassElement {
 public:
   struct SBarData {
-    COmarchyFloatingHyprBar *deco = nullptr;
+    WP<COmarchyFloatingHyprBar> deco;
     float a = 1.F;
   };
 

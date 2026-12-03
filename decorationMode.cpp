@@ -8,6 +8,7 @@
 #include <hyprland/src/helpers/signal/Signal.hpp>
 #include <hyprland/protocols/xdg-shell.hpp>
 #include <hyprland/protocols/xdg-decoration-unstable-v1.hpp>
+#include <hyprutils/math/Edges.hpp>
 
 // Hyprland keeps each toplevel's decoration request and raw wl_resource to
 // itself, so those two headers are read through the same door barDeco.hpp opens
@@ -43,7 +44,11 @@ bool omarchyWantsServerDecorations(PHLWINDOW window) {
   // wl_client_destroy, an xdg_toplevel resource can be destroyed before its
   // zxdg_toplevel_decoration_v1, leaving a dangling key in m_decorations.
   const auto it = PROTO::xdgDecoration->m_decorations.find(resource);
-  if (it == PROTO::xdgDecoration->m_decorations.end() || !it->second)
+  if (it == PROTO::xdgDecoration->m_decorations.end() || !it->second || !it->second->m_resource)
+    return false;
+
+  wl_resource* const decoResource = it->second->m_resource->resource();
+  if (!decoResource || wl_resource_get_client(decoResource) != wl_resource_get_client(resource))
     return false;
 
   return it->second->mostRecentlyRequested == ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
