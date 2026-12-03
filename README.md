@@ -60,7 +60,7 @@ A titlebar sits over the window's top border, and Hyprland measures the band it 
 
 ## Drawn button icons
 
-A button's `icon` is text, drawn in whichever font has the glyph, so a row of them never quite shares a box, a baseline or a stroke. A button may name a `shape` instead, which the plugin draws itself: `minimize`, `maximize`, `tile` or `close`.
+A button's `icon` is text, drawn in whichever font has the glyph, so a row of them never quite shares a box, a baseline or a stroke. A button may name a `shape` instead, which the plugin draws itself: `minimize`, `maximize`, `tile`, `close` or `skull`.
 
 ```lua
 hl.plugin.hyprbars.add_button({
@@ -70,6 +70,23 @@ hl.plugin.hyprbars.add_button({
 ```
 
 The shapes share one frame, half the button's size, and one stroke, a twentieth of it, laid out in whole physical pixels at every monitor scale. `tile` is the `maximize` square split into a master pane and a stack of two. `icon` stays required: it is what a shape this build doesn't know falls back to, and what an older build shows.
+
+`skull` is solid rather than outlined, its eyes, nose and teeth cut out of it, and takes a third more of the button than the frame so they stay legible at a scale of 1.
+
+## Holding Alt
+
+A button may also have an `alt_action`, with an `alt_shape` or `alt_icon`, which it becomes while Alt is held: the titlebar redraws the moment Alt goes down or up, and a click with Alt held runs `alt_action`. This turns the close button into a force close:
+
+```lua
+hl.plugin.hyprbars.add_button({
+  bg_color = "rgba(00000000)", fg_color = "rgb(c0caf5)", size = 20, icon = "×", shape = "close",
+  action = [[hyprctl dispatch 'hl.dsp.window.close({ window = "address:%WINDOW%" })']],
+  alt_shape = "skull",
+  alt_action = [[hyprctl dispatch 'hl.dsp.window.kill({ window = "address:%WINDOW%" })']],
+})
+```
+
+Without `alt_action`, a button looks and acts the same with Alt held. A click runs whichever variant the button is showing, and an `alt_shape` this build can't draw, without an `alt_icon`, falls back to the button's `icon`. An older build ignores the `alt_` fields.
 
 ## Button hover
 
