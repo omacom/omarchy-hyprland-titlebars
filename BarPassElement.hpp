@@ -9,6 +9,8 @@ public:
   struct SBarData {
     WP<COmarchyFloatingHyprBar> deco;
     float a = 1.F;
+    // The window's fade alone, without its opacity, which its blur is drawn at.
+    float fadeA = 1.F;
   };
 
   COmarchyFloatingBarPassElement(const SBarData &data_);
