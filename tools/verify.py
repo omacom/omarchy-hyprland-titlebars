@@ -648,6 +648,18 @@ end
     ctl('eval', 'hl.config({ animations = { enabled = false } })')
     stop_client(recolor)
     stop_client(light)
+    wait_for(lambda: len(clients()) == 1, 'App color test windows did not unmap')
+
+    # A mostly see-through light window over the dark backdrop shows a dark
+    # bar, so the theme's light title stays rather than turning dark on it.
+    faint = spawn_client(['foot', '--app-id=omarchy-titlebars-faint', '-o', 'colors-dark.background=f5e6c8', '-o', 'colors-light.background=f5e6c8',
+                          '-o', 'colors-dark.alpha=0.15', '-o', 'colors-light.alpha=0.15', 'sleep', '30'])
+    fw = wait_for(lambda: next((w for w in clients() if w['class'] == 'omarchy-titlebars-faint'), None), 'Faint client did not map')
+    time.sleep(1)
+    assert sum(pixel(fw['at'][0] + 200, fw['at'][1] - 25)) < 300, pixel(fw['at'][0] + 200, fw['at'][1] - 25)
+    assert any(sum(pixel(fw['at'][0] + x, fw['at'][1] - 15)) > 450 for x in range(7, 200)), 'the title does not read on a see-through bar'
+    capture('app-color-faint')
+    stop_client(faint)
     ctl('eval', 'hl.config({ plugin = { hyprbars = { bar_color_from_app = false } } })')
     wait_for(lambda: len(clients()) == 1, 'App color test windows did not unmap')
     print('PASS: bar_color_from_app colors the bar like the window, with a title that reads on it, and follows it through focus', flush=True)

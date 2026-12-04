@@ -921,10 +921,27 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
 
   // The theme's title color stays wherever it reads on the app's color, and
   // gives way to near black or near white where it doesn't.
+  // A see-through bar shows what is behind it, which could be anything, so a
+  // color is judged by the contrast it keeps over the darkest and the lightest
+  // backdrop, and the theme's gives way only to one that reads better.
   std::optional<CHyprColor> contrastText;
-  if (APPCOLOR && !m_bForcedTitleColor && contrastRatio(configColor(g_pOmarchyFloatingGlobalState->config.textColor->value()), *APPCOLOR) < 3.0) {
-    const CHyprColor DARK{0.12, 0.12, 0.12, 1.0}, LIGHT{0.94, 0.94, 0.94, 1.0};
-    contrastText = contrastRatio(DARK, *APPCOLOR) >= contrastRatio(LIGHT, *APPCOLOR) ? DARK : LIGHT;
+  if (APPCOLOR && !m_bForcedTitleColor) {
+    const double OPACITY = fadeA > 0.F ? std::clamp(a / fadeA, 0.F, 1.F) : 1.0;
+    const double ALPHA   = std::clamp(APPCOLOR->a * OPACITY, 0.0, 1.0);
+    const auto   OVER    = [&](double backdrop) {
+      const auto MIX = [&](double v) { return v * ALPHA + backdrop * (1.0 - ALPHA); };
+      return CHyprColor(MIX(APPCOLOR->r), MIX(APPCOLOR->g), MIX(APPCOLOR->b), 1.0);
+    };
+    const CHyprColor ON_BLACK = OVER(0.0), ON_WHITE = OVER(1.0);
+    const auto       WORST    = [&](const CHyprColor &text) { return std::min(contrastRatio(text, ON_BLACK), contrastRatio(text, ON_WHITE)); };
+
+    const double THEME = WORST(configColor(g_pOmarchyFloatingGlobalState->config.textColor->value()));
+    if (THEME < 3.0) {
+      const CHyprColor DARK{0.12, 0.12, 0.12, 1.0}, LIGHT{0.94, 0.94, 0.94, 1.0};
+      const auto       BEST = WORST(DARK) >= WORST(LIGHT) ? DARK : LIGHT;
+      if (WORST(BEST) > THEME)
+        contrastText = BEST;
+    }
   }
   if (contrastText != m_contrastTextColor) {
     m_contrastTextColor = contrastText;
