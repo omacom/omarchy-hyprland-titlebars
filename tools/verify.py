@@ -621,17 +621,10 @@ end
     # With bar_color_from_app the bar takes the color along the top of the
     # window's content, and a title that would not read on it turns dark or light.
     ctl('eval', 'hl.config({ plugin = { hyprbars = { bar_color_from_app = true } } })')
-    light = subprocess.Popen(['foot', '--app-id=omarchy-titlebars-light', '-o', 'colors-dark.background=f5e6c8', '-o', 'colors-light.background=f5e6c8',
-                              'sleep', '30'], env=env, stdout=log, stderr=log)
-    for _ in range(60):
-      lit = [w for w in json.loads(ctl('clients', '-j')) if w['class'] == 'omarchy-titlebars-light']
-      if lit:
-        break
-      time.sleep(.1)
-    else:
-      raise RuntimeError('Light client did not map')
+    light = spawn_client(['foot', '--app-id=omarchy-titlebars-light', '-o', 'colors-dark.background=f5e6c8', '-o', 'colors-light.background=f5e6c8',
+                          'sleep', '30'])
+    lw = wait_for(lambda: next((w for w in clients() if w['class'] == 'omarchy-titlebars-light'), None), 'Light client did not map')
     time.sleep(1)
-    lw = lit[0]
     content = pixel(lw['at'][0] + 200, lw['at'][1] + 2)
     assert sum(content) > 600, content
     assert pixel(lw['at'][0] + 200, lw['at'][1] - 25) == content, (pixel(lw['at'][0] + 200, lw['at'][1] - 25), content)
@@ -641,18 +634,11 @@ end
     # An app that recolors itself as it gains and loses focus takes its bar
     # along at once, with no fade or wait of the bar's own trailing behind.
     ctl('eval', 'hl.config({ animations = { enabled = true } })')
-    recolor = subprocess.Popen(['foot', '--app-id=omarchy-titlebars-recolor', 'python3', '-c', RECOLOR_ON_FOCUS], env=env, stdout=log, stderr=log)
-    for _ in range(60):
-      recolored = [w for w in json.loads(ctl('clients', '-j')) if w['class'] == 'omarchy-titlebars-recolor']
-      if recolored:
-        break
-      time.sleep(.1)
-    else:
-      raise RuntimeError('Recoloring client did not map')
-    rw = recolored[0]
+    recolor = spawn_client(['foot', '--app-id=omarchy-titlebars-recolor', 'python3', '-c', RECOLOR_ON_FOCUS])
+    rw = wait_for(lambda: next((w for w in clients() if w['class'] == 'omarchy-titlebars-recolor'), None), 'Recoloring client did not map')
     ctl('dispatch', f'hl.dsp.window.move({{ x = 700, y = 400, window = "address:{rw["address"]}" }})')
     time.sleep(1)
-    rw = [w for w in json.loads(ctl('clients', '-j')) if w['address'] == rw['address']][0]
+    rw = next(w for w in clients() if w['address'] == rw['address'])
     bar, top = (rw['at'][0] + 200, rw['at'][1] - 25), (rw['at'][0] + 200, rw['at'][1] + 2)
     for target, focused in ((lw, False), (rw, True)):
       ctl('dispatch', f'hl.dsp.focus({{ window = "address:{target["address"]}" }})')
@@ -660,10 +646,8 @@ end
       assert (sum(pixel(*top)) > 600) == focused, (target['class'], pixel(*top))
       assert pixel(*bar) == pixel(*top), (target['class'], pixel(*bar), pixel(*top))
     ctl('eval', 'hl.config({ animations = { enabled = false } })')
-    recolor.terminate()
-    recolor.wait(timeout=5)
-    light.terminate()
-    light.wait(timeout=5)
+    stop_client(recolor)
+    stop_client(light)
     ctl('eval', 'hl.config({ plugin = { hyprbars = { bar_color_from_app = false } } })')
     wait_for(lambda: len(clients()) == 1, 'App color test windows did not unmap')
     print('PASS: bar_color_from_app colors the bar like the window, with a title that reads on it, and follows it through focus', flush=True)
