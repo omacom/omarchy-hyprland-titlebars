@@ -636,10 +636,16 @@ end
     ctl('eval', 'hl.config({ animations = { enabled = true } })')
     recolor = spawn_client(['foot', '--app-id=omarchy-titlebars-recolor', 'python3', '-c', RECOLOR_ON_FOCUS])
     rw = wait_for(lambda: next((w for w in clients() if w['class'] == 'omarchy-titlebars-recolor'), None), 'Recoloring client did not map')
-    ctl('dispatch', f'hl.dsp.window.move({{ x = 700, y = 400, window = "address:{rw["address"]}" }})')
+    # Into the far corner of the output, whatever size the nested one came up at,
+    # so the light window does not cover it once focus raises that.
+    output = json.loads(ctl('monitors', '-j'))[0]
+    width, height = output['width'] / output['scale'], output['height'] / output['scale']
+    x, y = int(max(0, width - rw['size'][0] - 8)), int(max(40, height - rw['size'][1] - 8))
+    ctl('dispatch', f'hl.dsp.window.move({{ x = {x}, y = {y}, window = "address:{rw["address"]}" }})')
     time.sleep(1)
     rw = next(w for w in clients() if w['address'] == rw['address'])
-    bar, top = (rw['at'][0] + 200, rw['at'][1] - 25), (rw['at'][0] + 200, rw['at'][1] + 2)
+    middle = rw['at'][0] + rw['size'][0] // 2
+    bar, top = (middle, rw['at'][1] - 25), (middle, rw['at'][1] + 2)
     for target, focused in ((lw, False), (rw, True)):
       ctl('dispatch', f'hl.dsp.focus({{ window = "address:{target["address"]}" }})')
       time.sleep(.15)
