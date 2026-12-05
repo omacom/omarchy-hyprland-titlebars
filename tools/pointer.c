@@ -45,9 +45,9 @@ int main(int argc, char **argv) {
     if (!strcmp(command, "move") && n >= 3)
       zwlr_virtual_pointer_v1_motion_absolute(pointer, now, x, y, width, height);
     else if (!strcmp(command, "down"))
-      zwlr_virtual_pointer_v1_button(pointer, now, 272, WL_POINTER_BUTTON_STATE_PRESSED);
+      zwlr_virtual_pointer_v1_button(pointer, now, n >= 2 ? (uint32_t)x : 272, WL_POINTER_BUTTON_STATE_PRESSED);
     else if (!strcmp(command, "up"))
-      zwlr_virtual_pointer_v1_button(pointer, now, 272, WL_POINTER_BUTTON_STATE_RELEASED);
+      zwlr_virtual_pointer_v1_button(pointer, now, n >= 2 ? (uint32_t)x : 272, WL_POINTER_BUTTON_STATE_RELEASED);
     else if (!strcmp(command, "wait") && n >= 2 && x > 0)
       usleep((useconds_t)x * 1000);
     else

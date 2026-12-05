@@ -50,6 +50,8 @@ with tempfile.TemporaryDirectory(prefix='oht-') as scratch:
   icons = scratch / 'icons'
   no_title = scratch / 'no_title'
   shift_buttons = scratch / 'shift_buttons'
+  drags = scratch / 'drags'
+  drag_log = scratch / 'drag-events.log'
   data = scratch / 'data'
   (data / 'applications').mkdir(parents=True)
   (data / 'icons' / 'hicolor' / 'scalable' / 'apps').mkdir(parents=True)
@@ -61,7 +63,7 @@ with tempfile.TemporaryDirectory(prefix='oht-') as scratch:
   config = scratch / 'hyprland.lua'
   config.write_text('''
 hl.monitor({ output = "", mode = "1280x800@60", position = "0x0", scale = 1 })
-hl.config({ general = { gaps_in = 8, gaps_out = 8, border_size = 2, resize_on_border = true }, animations = { enabled = false }, input = { follow_mouse = 0 }, misc = { disable_hyprland_logo = true, disable_splash_rendering = true } })
+hl.config({ general = { gaps_in = 8, gaps_out = 8, border_size = 2, resize_on_border = true }, animations = { enabled = false }, input = { follow_mouse = 0 }, misc = { disable_hyprland_logo = true, disable_splash_rendering = true }, debug = { disable_logs = false, enable_stdout_logs = true } })
 hl.window_rule({ name = "test-float", match = { class = ".*" }, float = true, size = { 600, 400 }, center = true })
 local unconfigured = io.open("UNCONFIGURED", "r")
 if unconfigured then unconfigured:close() end
@@ -82,6 +84,24 @@ if hl.plugin and hl.plugin.hyprbars and not unconfigured then
     follows:close()
     hl.window_rule({ name = "test-csd", match = { class = ".*" }, ["hyprbars:no_bar"] = "csd" })
   end
+  -- Every move drag, logged by handlers the config itself registers, and a
+  -- drag started by a bind, as Super + drag is: the right button, since the
+  -- test pointer has no keyboard.
+  local drags = io.open("DRAGS", "r")
+  if drags then
+    drags:close()
+    local function note(name)
+      return function(window, x, y, tiled, from_x, from_y)
+        local f = io.open("DRAG_LOG", "a")
+        f:write(string.format("%s %s %.0f %.0f %s %s %s\\n", name, window and window.address or "nil", x, y, tostring(tiled), tostring(from_x), tostring(from_y)))
+        f:close()
+      end
+    end
+    hl.on("hyprbars.drag_start", note("start"))
+    hl.on("hyprbars.drag_move", note("move"))
+    hl.on("hyprbars.drag_end", note("end"))
+    hl.bind("mouse:273", hl.dsp.window.drag(), { mouse = true })
+  end
   if shift_buttons then
     hl.plugin.hyprbars.add_button({ bg_color = "rgb(ff0000)", fg_color = "rgb(000000)", size = 20, icon = "", action = "true" })
     hl.plugin.hyprbars.add_button({ bg_color = "rgb(0000ff)", fg_color = "rgb(00ff00)", size = 20, icon = "-", shape = "minimize", action = "true" })
@@ -89,7 +109,7 @@ if hl.plugin and hl.plugin.hyprbars and not unconfigured then
     hl.plugin.hyprbars.add_button({ bg_color = "rgb(f7768e)", fg_color = "rgb(1a1b26)", size = 18, icon = "×", action = [[hyprctl dispatch 'hl.dsp.window.close({ window = "address:%WINDOW%" })']] })
   end
 end
-'''.replace('UNCONFIGURED', str(unconfigured)).replace('FOLLOWS', str(follows)).replace('ICONS', str(icons)).replace('NO_TITLE', str(no_title)).replace('SHIFT_BUTTONS', str(shift_buttons)))
+'''.replace('UNCONFIGURED', str(unconfigured)).replace('FOLLOWS', str(follows)).replace('ICONS', str(icons)).replace('NO_TITLE', str(no_title)).replace('SHIFT_BUTTONS', str(shift_buttons)).replace('DRAGS', str(drags)).replace('DRAG_LOG', str(drag_log)))
   parent_instances = json.loads(subprocess.check_output(['hyprctl', 'instances', '-j'], text=True))
   if len(parent_instances) != 1:
     raise RuntimeError('Verification expects exactly one parent compositor')
@@ -478,6 +498,174 @@ end
     restored = drag_to(650, 220)
     assert restored['fullscreen'] == 0 and restored['size'] == original['size'], restored
     print('PASS: dragging a maximized titlebar restores its size under the pointer', flush=True)
+
+    # Omarchy's window snapping hears every move drag through hyprbars.drag_*.
+    # The handlers are the config's own, registered while it reloads: Hyprland
+    # gives Lua a new event handler then, and the plugin's events have to
+    # reach it.
+    drags.touch()
+    ctl('reload')
+    time.sleep(.2)
+    assert not ctl('configerrors').strip(), ctl('configerrors')
+
+    # The events of one drag: a start, moves, and one end, in that order.
+    def drag_events(action):
+      drag_log.unlink(missing_ok=True)
+      result = action()
+      def ended():
+        lines = [line.split() for line in drag_log.read_text().splitlines()] if drag_log.exists() else []
+        return lines if lines and lines[-1][0] == 'end' else None
+      events = wait_for(ended, 'No hyprbars.drag_end')
+      time.sleep(.2)
+      events = ended()
+      kinds = [event[0] for event in events]
+      assert kinds[0] == 'start' and kinds.count('start') == 1 and kinds.count('end') == 1 and 'move' in kinds, kinds
+      return events, result
+
+    # Where drag_start says the window was picked up.
+    def picked_up(events):
+      return [round(float(value)) for value in events[0][5:7]]
+
+    # Pressed inside the window with the right button, which the config binds
+    # to a window drag: a drag no titlebar is part of, as Super + drag is.
+    def bind_drag_to(x, y, hold=None):
+      window = client()
+      start_x, start_y = window['at'][0] + window['size'][0] // 2, window['at'][1] + window['size'][1] // 2
+      commands = [f'move {start_x} {start_y}', 'wait 100', 'down 273', 'wait 120']
+      for i in range(1, 21):
+        commands += [f'move {round(start_x + (x - start_x) * i / 20)} {round(start_y + (y - start_y) * i / 20)}', 'wait 20']
+      if hold:
+        held = spawn_client([str(scratch / 'pointer'), '1280', '800'], stdin=subprocess.PIPE, text=True)
+        held.stdin.write('\n'.join(commands + ['wait 1500', 'up 273', 'wait 100']) + '\n')
+        held.stdin.close()
+        time.sleep(1.2)
+        hold()
+        assert held.wait(timeout=10) == 0, 'pointer helper failed'
+        stop_client(held)
+      else:
+        pointer(commands + ['wait 100', 'up 273'])
+      return clients()
+
+    def restore_tags(window):
+      return [tag for tag in window.get('tags', []) if tag.startswith('snap-restore:')]
+
+    # Hyprland has moved the window by the first motion when it reports it:
+    # drag_start still names the place the window lay in before.
+    before = client()
+    events, dragged = drag_events(lambda: drag_to(500, 300))
+    assert all(event[1] == dragged['address'] and event[4] == 'false' for event in events), events
+    assert picked_up(events) == before['at'], (events[0], before['at'])
+    last_move = [event for event in events if event[0] == 'move'][-1]
+    assert abs(int(last_move[2]) - 500) <= 2 and abs(int(last_move[3]) - 300) <= 2, last_move
+
+    before = client()
+    events, after = drag_events(lambda: bind_drag_to(700, 500))
+    assert all(event[1] == before['address'] and event[4] == 'false' for event in events), events
+    assert after[0]['at'] != before['at'] and after[0]['size'] == before['size'], (before, after)
+    assert picked_up(events) == before['at'], (events[0], before['at'])
+
+    # A tiled window is floated only while it is dragged: its events say so,
+    # and it gets no size back, whatever tag it carries.
+    ctl('dispatch', 'hl.dsp.window.tag({ tag = "+snap-restore:320x240/1x1" })')
+    ctl('dispatch', 'hl.dsp.window.float({ action = "disable" })')
+    wait_for(lambda: not client()['floating'], 'Window did not tile')
+    time.sleep(.2)
+    events, after = drag_events(lambda: bind_drag_to(640, 420))
+    assert all(event[4] == 'true' for event in events), events
+    assert not after[0]['floating'] and restore_tags(after[0]), after
+    ctl('dispatch', 'hl.dsp.window.tag({ tag = "-snap-restore:320x240/1x1" })')
+    ctl('dispatch', 'hl.dsp.window.float({ action = "enable" })')
+    ctl('dispatch', f'hl.dsp.window.resize({{ x = {original["size"][0]}, y = {original["size"][1]} }})')
+    ctl('dispatch', 'hl.dsp.window.center()')
+    time.sleep(.25)
+
+    extents_log = scratch / 'extents.log'
+    ctl('eval', f'''
+      local w = hl.get_active_window()
+      local e, l = hl.plugin.hyprbars.extents(w), hl.plugin.hyprbars.limits(w)
+      local f = io.open("{extents_log}", "w")
+      f:write(string.format("%d %d %d %d %s %s", e.left, e.top, e.right, e.bottom, tostring(l.max and l.max.x), tostring(l.max and l.max.y)))
+      f:close()
+    ''')
+    left, top_extent, right, bottom, max_x, max_y = wait_for(extents_log.exists, 'extents() wrote nothing') and extents_log.read_text().split()
+    assert int(top_extent) >= 30 + int(left) and int(left) == int(right) == int(bottom) > 0, extents_log.read_text()
+    assert max_x == max_y == 'nil', extents_log.read_text()
+
+    # Neither function may take Hyprland down over an argument that is no
+    # window: no window gives nil, another type a config error.
+    for bad in ('', 'nil', '"address:0xdead"', '{}', 'true', '1e309', 'function() end', 'hl.get_monitors()[1]', 'io.stdout'):
+      answer = scratch / 'bad-argument.log'
+      answer.unlink(missing_ok=True)
+      subprocess.run(['hyprctl', 'eval', f'''
+        local e, l = hl.plugin.hyprbars.extents({bad}), hl.plugin.hyprbars.limits({bad})
+        local f = io.open("{answer}", "w")
+        f:write(tostring(e) .. " " .. tostring(l))
+        f:close()
+      '''], env=env, capture_output=True, text=True, timeout=5)
+      time.sleep(.1)
+      assert compositor.poll() is None and client(), f'extents/limits({bad}) took Hyprland down'
+      assert not answer.exists() or answer.read_text() == 'nil nil', (bad, answer.read_text())
+
+    # A window tagged snap-restore:WxH/SWxSH gets WxH back on pickup, unless
+    # it is no longer SWxSH: resized since, it keeps its size. Either way the
+    # tag goes.
+    window = client()
+    w, h = window['size']
+    ctl('dispatch', f'hl.dsp.window.tag({{ tag = "+snap-restore:320x240/{w + 40}x{h}" }})')
+    time.sleep(.1)
+    assert restore_tags(client()), client()
+    kept = drag_to(600, 380)
+    assert kept['size'] == [w, h] and not restore_tags(kept), kept
+    ctl('dispatch', f'hl.dsp.window.tag({{ tag = "+snap-restore:320x240/{w}x{h}" }})')
+    time.sleep(.1)
+    events, picked = drag_events(lambda: drag_to(640, 400))
+    assert picked['size'] == [320, 240] and not restore_tags(picked), picked
+    # It was picked up where it got its size back: the pointer carried it from
+    # there to where it lies.
+    carried = [picked_up(events)[i] + int(events[-1][2 + i]) - int(events[0][2 + i]) for i in (0, 1)]
+    assert all(abs(carried[i] - picked['at'][i]) <= 1 for i in (0, 1)), (events[0], events[-1], picked['at'])
+    ctl('dispatch', f'hl.dsp.window.resize({{ x = {original["size"][0]}, y = {original["size"][1]} }})')
+    ctl('dispatch', 'hl.dsp.window.center()')
+    time.sleep(.25)
+
+    # A drag whose window closes under it still ends, once, and names it.
+    first = client()['address']
+    closing = spawn_client(['foot', '--app-id=omarchy-titlebars-closing', '--title=Closes while dragged', 'sleep', '90'])
+    windows = wait_for(lambda: clients() if len(clients()) == 2 else None, 'Window to close did not map')
+    closing_address = next(window['address'] for window in windows if window['address'] != first)
+    ctl('dispatch', f'hl.dsp.focus({{ window = "address:{closing_address}" }})')
+    time.sleep(.2)
+    def drag_closing():
+      window = next(window for window in clients() if window['address'] == closing_address)
+      x, y = window['at'][0] + 200, window['at'][1] - 15
+      held = spawn_client([str(scratch / 'pointer'), '1280', '800'], stdin=subprocess.PIPE, text=True)
+      held.stdin.write('\n'.join([f'move {x} {y}', 'wait 100', 'down', 'wait 120', f'move {x + 40} {y + 30}', 'wait 40', f'move {x + 80} {y + 60}', 'wait 40', f'move {x + 120} {y + 90}', 'wait 1200', 'up', 'wait 100']) + '\n')
+      held.stdin.close()
+      time.sleep(.8)
+      stop_client(closing)
+      assert held.wait(timeout=10) == 0, 'pointer helper failed'
+      stop_client(held)
+    events, _ = drag_events(drag_closing)
+    assert all(event[1] == closing_address for event in events), events
+    wait_for(lambda: len(clients()) == 1, 'Closed window did not unmap')
+
+    # So does one the plugin is unloaded under.
+    events, _ = drag_events(lambda: bind_drag_to(700, 500, hold=lambda: ctl('plugin', 'unload', str(args.library))))
+    assert events[-1][1] == first, events
+    ctl('plugin', 'load', str(args.library))
+    time.sleep(.3)
+    assert not ctl('configerrors').strip(), ctl('configerrors')
+    ctl('dispatch', 'hl.dsp.window.center()')
+    time.sleep(.25)
+    events, _ = drag_events(lambda: drag_to(500, 300))
+    ctl('dispatch', 'hl.dsp.window.center()')
+    time.sleep(.25)
+
+    # Handing the events over is silent: Hyprland logs an error for an event
+    # its Lua handler is given twice.
+    noise = [line for line in (args.artifacts / 'compositor.log').read_text(errors='replace').splitlines() if 'plugin event for lua' in line]
+    assert not noise, noise
+    print('PASS: every move drag reaches Lua as hyprbars.drag_* and ends once, extents and limits answer, and a snap-restore tag gives its size back on pickup', flush=True)
 
     # A triple-click must fire on_double_click once, not twice.
     triple_log = scratch / 'triple-click.log'
