@@ -88,6 +88,31 @@ hl.plugin.hyprbars.add_button({
 
 The replacement contains only `0x` and hexadecimal digits; no window title or other application-controlled text enters the command.
 
+## Window drags, for snapping
+
+Omarchy's window snapping is written in Lua, and Hyprland tells Lua nothing about a window being dragged. The plugin reports every move drag, by a titlebar, `Super` + drag or an app's own titlebar, as it goes:
+
+```lua
+hl.on("hyprbars.drag_start", function(window, x, y, tiled, from_x, from_y) end) -- the first motion, not a plain click
+hl.on("hyprbars.drag_move", function(window, x, y, tiled) end)                  -- every motion after
+hl.on("hyprbars.drag_end", function(window, x, y, tiled) end)                   -- as Hyprland finishes the drop
+```
+
+`x` and `y` are the pointer in layout coordinates. `tiled` is true for a tiled window, which Hyprland floats only while it is dragged.
+
+`from_x` and `from_y` are where the window was picked up, as its `at`. By `drag_start` Hyprland has already moved the window by that first motion, so `window.at` is a step further on.
+
+`drag_end` comes as Hyprland's own handling of the drop ends, with the window where it was dropped, tiled or grouped if the drop did that. Its handler still runs inside the drop: it can move and resize the window, but a window maximized from there later unmaximizes to the maximized size, so defer that with a timer. Every `drag_start` gets exactly one `drag_end`, also when the window closes or the plugin is unloaded in the middle of the drag. A closing window is still passed, on its way out; one that is already gone is `nil`.
+
+Two functions tell Lua how big a window really is:
+
+- `hl.plugin.hyprbars.extents(window)` gives `{ left, top, right, bottom }`, what the titlebar and border add around the window's content.
+- `hl.plugin.hyprbars.limits(window)` gives `{ min = { x, y }, max = { x, y } }`, the smallest and largest content size the app takes, with only the sides it actually limits.
+
+Both take a window object or a selector such as `"address:0x1234abcd"`, and give `nil` when there is no such window. Any other argument is reported as a config error.
+
+A floating window tagged `snap-restore:WxH/SWxSH` gets `WxH` back on the first motion of a drag, with the pointer on the same spot of it, and loses the tag; `from_x` and `from_y` are then where that put it. If it is no longer `SWxSH`, it was resized since: it keeps its size and only loses the tag. A tiled window, floated only for its drag, keeps both.
+
 ## Hyprland ABI
 
 A Hyprland plugin is only compatible with the exact Hyprland build whose headers it was compiled against, and Hyprland refuses to load a mismatched build. The package in omarchy-pkgs is rebuilt whenever `hyprland` changes, and the same automated bump moves its `hyprland=` dependency to the version it was rebuilt against, so the package always demands the Hyprland it loads into.
@@ -115,6 +140,6 @@ To release, make a GitHub release tagged `vX.Y.Z` with notes on what changed. om
 python3 tools/verify.py build/titlebars.so
 ```
 
-The verifier needs a running Hyprland session with exactly one Hyprland instance, plus `foot`, `grim`, `wayland-scanner`, `wayland-protocols`, `pkg-config`, and a C compiler. It starts a disposable nested Hyprland with its own runtime directory and never loads the candidate library into the parent compositor. It checks repeated load/reload/unload, interleaved with the Windows XP fork when `/usr/lib/omarchy-windows-xp/hyprbars.so` is installed, and that a loaded plugin the config no longer configures reserves no titlebar space. It then exercises real pointer titlebar dragging to the screen edges without snapping or losing the titlebar off the top, double-click maximize, and restoring a maximized window by dragging its titlebar. A two-window regression check deliberately delays button and double-click commands and changes focus before they run, to verify that actions keep the clicked window as their target. A final check confirms that `workspace_tag`-scoped titlebars release their space immediately when a window is tiled or untagged.
+The verifier needs a running Hyprland session with exactly one Hyprland instance, plus `foot`, `grim`, `wayland-scanner`, `wayland-protocols`, `pkg-config`, and a C compiler. It starts a disposable nested Hyprland with its own runtime directory and never loads the candidate library into the parent compositor. It checks repeated load/reload/unload, interleaved with the Windows XP fork when `/usr/lib/omarchy-windows-xp/hyprbars.so` is installed, and that a loaded plugin the config no longer configures reserves no titlebar space. It then exercises real pointer titlebar dragging to the screen edges without snapping or losing the titlebar off the top, double-click maximize, and restoring a maximized window by dragging its titlebar. It follows `hyprbars.drag_*` from handlers the config registers during a reload, for a titlebar drag, a drag started by a bind as `Super` + drag is, and a tiled window's, and checks that `drag_start` says where the window lay before the drag moved it, that a drag ends exactly once when its window closes or the plugin is unloaded under it, that `extents` and `limits` survive arguments that are no window, that a `snap-restore` tag gives the size back or, after a resize, only goes, and that Hyprland logs no error about the plugin's events. A two-window regression check deliberately delays button and double-click commands and changes focus before they run, to verify that actions keep the clicked window as their target. A final check confirms that `workspace_tag`-scoped titlebars release their space immediately when a window is tiled or untagged.
 
 Screenshots and logs go to `/tmp/omarchy-hyprland-titlebars-verification` by default; pass `--artifacts DIR` to change it.

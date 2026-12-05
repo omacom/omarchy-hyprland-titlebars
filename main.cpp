@@ -20,6 +20,7 @@
 
 #include <algorithm>
 
+#include "DragTracker.hpp"
 #include "appName.hpp"
 #include "barDeco.hpp"
 #include "globals.hpp"
@@ -275,6 +276,9 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
   if (!HyprlandAPI::addLuaFunction(OMARCHY_FLOATING_PHANDLE, "hyprbars", "add_button", ::newOmarchyFloatingLuaButton))
     throw std::runtime_error("[hb] Failed to register hyprbars.add_button");
 
+  // Every window move drag, reported to Lua for snapping (hyprbars.drag_*).
+  initOmarchyFloatingDragTracker();
+
   g_pOmarchyFloatingGlobalState = std::move(state);
   g_pOmarchyFloatingGlobalState->nobarRuleIdx = Desktop::Rule::windowEffects()->registerEffect("hyprbars:no_bar");
   g_pOmarchyFloatingGlobalState->barColorRuleIdx = Desktop::Rule::windowEffects()->registerEffect("hyprbars:bar_color");
@@ -297,6 +301,8 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
 }
 
 static void exitOmarchyFloating() {
+  exitOmarchyFloatingDragTracker();
+
   if (!g_pOmarchyFloatingGlobalState)
     return;
 
