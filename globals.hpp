@@ -25,6 +25,8 @@ struct SOmarchyFloatingHyprButton {
   // Icon textures keyed by monitor scale x100: a window can be drawn on
   // monitors of different scales in the same frame.
   std::map<int, SP<Render::ITexture>> iconTex;
+  // The restore shape a maximize button shows while its window is maximized.
+  std::map<int, SP<Render::ITexture>> restoreIconTex;
 };
 
 class COmarchyFloatingHyprBar;

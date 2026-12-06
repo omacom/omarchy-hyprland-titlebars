@@ -573,8 +573,9 @@ SP<Render::ITexture> COmarchyFloatingHyprBar::iconTexture(const float scale) {
 // out in whole physical pixels: a tenth of the button for the stroke, half of
 // it for the frame.
 static SP<Render::ITexture> drawButtonShape(const std::string &shape, const CHyprColor &color, const float buttonSize, const float scale) {
-  const bool MINIMIZE = shape == "minimize", MAXIMIZE = shape == "maximize", TILE = shape == "tile", CLOSE = shape == "close";
-  if (!MINIMIZE && !MAXIMIZE && !TILE && !CLOSE)
+  const bool MINIMIZE = shape == "minimize", MAXIMIZE = shape == "maximize", TILE = shape == "tile", CLOSE = shape == "close",
+             RESTORE = shape == "restore";
+  if (!MINIMIZE && !MAXIMIZE && !TILE && !CLOSE && !RESTORE)
     return nullptr;
 
   const int SIZE   = std::max(1, static_cast<int>(std::round(buttonSize * scale)));
@@ -605,6 +606,18 @@ static SP<Render::ITexture> drawButtonShape(const std::string &shape, const CHyp
     cairo_move_to(CAIRO, TO, FROM);
     cairo_line_to(CAIRO, FROM, TO);
     cairo_stroke(CAIRO);
+  } else if (RESTORE) {
+    // The maximize frame as two: a smaller one in front at the bottom left, and
+    // the top and right edges of another behind it, offset up and to the right.
+    const double D = std::max(2.0 * STROKE, std::round(frame / 4.0));
+    const double FRONT = frame - D;
+    cairo_rectangle(CAIRO, ORIGIN + STROKE / 2.0, ORIGIN + D + STROKE / 2.0, FRONT - STROKE, FRONT - STROKE);
+    cairo_stroke(CAIRO);
+    cairo_rectangle(CAIRO, ORIGIN + D, ORIGIN, frame - D, STROKE);
+    cairo_rectangle(CAIRO, ORIGIN + frame - STROKE, ORIGIN, STROKE, FRONT);
+    cairo_rectangle(CAIRO, ORIGIN + D, ORIGIN, STROKE, D);
+    cairo_rectangle(CAIRO, ORIGIN + FRONT, ORIGIN + FRONT - STROKE, D, STROKE);
+    cairo_fill(CAIRO);
   } else {
     cairo_rectangle(CAIRO, ORIGIN + STROKE / 2.0, ORIGIN + STROKE / 2.0, frame - STROKE, frame - STROKE);
     cairo_stroke(CAIRO);
@@ -711,6 +724,8 @@ void COmarchyFloatingHyprBar::renderBarButtonsText(Render::CRenderContext &ctx, 
   const auto visibleCount = getVisibleButtonCount(BARBUTTONPADDING, BARPADDING, BARBUF, 1.0f);
   const auto COORDS = cursorRelativeToBar();
   const bool HOVERVALID = inputIsValid();
+  const auto window = m_pWindow.lock();
+  const bool maximized = window && Fullscreen::controller()->isFullscreen(window, Fullscreen::FSMODE_MAXIMIZED);
 
   float offset = BARPADDING * scale;
   float noScaleOffset = BARPADDING;
@@ -726,12 +741,14 @@ void COmarchyFloatingHyprBar::renderBarButtonsText(Render::CRenderContext &ctx, 
     bool hovering = HOVERVALID && VECINRECT(COORDS, currentPos.x, currentPos.y, currentPos.x + button.size, currentPos.y + button.size);
     noScaleOffset += BARBUTTONPADDING + button.size;
 
-    auto &iconTex = button.iconTex[static_cast<int>(std::round(scale * 100))];
+    // A maximized window's maximize button restores it, so it shows that.
+    const bool restore = maximized && button.shape == "maximize";
+    auto &iconTex = (restore ? button.restoreIconTex : button.iconTex)[static_cast<int>(std::round(scale * 100))];
     if ((!iconTex || iconTex->m_texID == 0) && (!button.icon.empty() || !button.shape.empty())) {
       // render icon
       auto fgcol = button.userfg ? button.fgcol : (button.bgcol.r + button.bgcol.g + button.bgcol.b < 1) ? CHyprColor(0xFFFFFFFF) : CHyprColor(0xFF000000);
 
-      iconTex = drawButtonShape(button.shape, fgcol, button.size, scale);
+      iconTex = drawButtonShape(restore ? "restore" : button.shape, fgcol, button.size, scale);
       const int iconFontSize = static_cast<int>(std::round(button.size * 0.62 * scale));
       if (!iconTex && !button.icon.empty() && iconFontSize >= 1 && scaledButtonSize >= 1)
         iconTex = g_pHyprRenderer->renderText(button.icon, fgcol, iconFontSize, false, "sans", static_cast<int>(std::round(scaledButtonSize)));
