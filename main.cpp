@@ -6,6 +6,8 @@
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/desktop/view/window/Window.hpp>
 #include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
+#include <hyprland/src/desktop/view/window/WindowGroupMembership.hpp>
+#include <hyprland/src/desktop/view/Group.hpp>
 #include <hyprland/src/desktop/state/WindowState.hpp>
 #include <hyprland/src/config/ConfigManager.hpp>
 #include <hyprland/src/config/shared/parserUtils/ParserUtils.hpp>
@@ -239,6 +241,8 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
       makeShared<Config::Values::CStringValue>("plugin:hyprbars:on_double_click", "Action to execute on double click of the bar", "");
   state->config.workspaceTag =
       makeShared<Config::Values::CStringValue>("plugin:hyprbars:workspace_tag", "Restrict bars to windows with this tag", "");
+  state->config.groupTabs =
+      makeShared<Config::Values::CBoolValue>("plugin:hyprbars:group_tabs", "Show window groups as tabs in the title bar", false);
 
   const SP<Config::Values::IValue> configValues[] = {
       state->config.barColor,
@@ -265,6 +269,7 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
       state->config.workspaceTag,
       state->config.iconOnHover,
       state->config.onDoubleClick,
+      state->config.groupTabs,
   };
 
   for (const auto &value : configValues) {
@@ -284,10 +289,22 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
   g_pOmarchyFloatingGlobalState->listeners.windowUpdateRules = Event::bus()->m_events.window.updateRules.listen([](PHLWINDOW w) { onUpdateWindowRules(w); });
   g_pOmarchyFloatingGlobalState->listeners.preConfigReload = Event::bus()->m_events.config.preReload.listen([] { onPreConfigReload(); });
   g_pOmarchyFloatingGlobalState->listeners.configReloaded = Event::bus()->m_events.config.reloaded.listen([] { onConfigReloaded(); });
+  g_pOmarchyFloatingGlobalState->listeners.windowTitle = Event::bus()->m_events.window.title.listen([](PHLWINDOW window) {
+    if (!g_pOmarchyFloatingGlobalState || !window->grouping().group())
+      return;
+    const auto current = window->grouping().group()->current();
+    for (auto &b : g_pOmarchyFloatingGlobalState->bars) {
+      const auto bar = b.lock();
+      if (bar && bar->getOwner() == current) {
+        bar->damageEntire();
+        break;
+      }
+    }
+  });
 
   // add deco to existing windows
   for (auto &w : Desktop::windowState()->windows()) {
-    if (!validMapped(w))
+    if (!validMapped(w) || (w->isHidden() && !w->grouping().group()))
       continue;
 
     onNewWindow(w);
