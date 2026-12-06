@@ -94,7 +94,8 @@ COmarchyFloatingHyprBar::COmarchyFloatingHyprBar(PHLWINDOW pWindow) : IHyprWindo
 }
 
 COmarchyFloatingHyprBar::~COmarchyFloatingHyprBar() {
-  g_pEventLoopManager->removeTimer(m_appColorTimer);
+  if (g_pEventLoopManager && m_appColorTimer)
+    g_pEventLoopManager->removeTimer(m_appColorTimer);
   clearTopEdgeCursor();
   if (g_pOmarchyFloatingGlobalState)
     std::erase(g_pOmarchyFloatingGlobalState->bars, m_self);
@@ -861,11 +862,18 @@ void COmarchyFloatingHyprBar::sampleAppColor() {
       return;
     }
 
+    if (m_appColorTimer)
+      m_appColorTimer->updateTimeout(std::nullopt);
     m_appColorStale      = false;
     m_lastAppColorSample = NOW;
     pixel                = omarchyAppPixel(PWINDOW);
-  } else
+  } else {
+    m_appSurfaceCommit.reset();
+    m_appSurface.reset();
+    if (m_appColorTimer)
+      m_appColorTimer->updateTimeout(std::nullopt);
     m_appColorStale = true;
+  }
 
   if (pixel == m_appPixel)
     return;
@@ -1018,7 +1026,7 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
       if (std::abs(blurBox.rot) < 0.0001F)
         shape = Render::SBlurShape{
             .box           = blurBox,
-            .radius        = std::clamp(static_cast<float>(scaledRounding), 0.F, static_cast<float>(std::min(blurBox.w, blurBox.h)) * 0.5F),
+            .radius        = std::clamp(static_cast<float>(scaledRounding), 0.F, std::max(0.F, static_cast<float>(std::min(blurBox.w, blurBox.h)) * 0.5F)),
             .roundingPower = PWINDOW->presentation().roundingPower(),
         };
       if (LIKEWINDOW && g_pHyprRenderer->shouldUseNewBlurOptimizations(ctx, nullptr, PWINDOW))
@@ -1206,8 +1214,10 @@ CRegion COmarchyFloatingHyprBar::shadowCutout(Render::CRenderContext &ctx, const
     return {};
   box.translate(-PMONITOR->m_position + presentation.floatingOffset).scale(PMONITOR->m_scale).round();
   ctx.m_data.renderModif.applyToBox(box);
+  if (box.w < 1 || box.h < 1 || std::abs(box.rot) >= 0.0001F)
+    return {};
 
-  // The bar's top corners are rounded as the bar is drawn (renderBar), and
+  // The bar's top corners are rounded as the bar is drawn (renderPass), and
   // the shadow still shows past them, so the cut follows that curve row by
   // row: |dx|^p + |dy|^p <= R^p, p being the window's rounding power.
   const bool   PRECEDENCE = g_pOmarchyFloatingGlobalState->config.barPrecedenceOverBorder->value();

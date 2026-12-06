@@ -11,6 +11,8 @@
 #include <vector>
 
 CHyprColor SOmarchyAppPixel::color() const {
+  if (rgba[3] == 0)
+    return CHyprColor(0, 0, 0, 0);
   const double A = rgba[3] / 255.0;
   const auto STRAIGHT = [&](uint8_t v) { return std::clamp(v / 255.0 / A, 0.0, 1.0); };
   return CHyprColor(STRAIGHT(rgba[0]), STRAIGHT(rgba[1]), STRAIGHT(rgba[2]), A);
@@ -88,7 +90,8 @@ std::optional<SOmarchyAppPixel> omarchyAppPixel(PHLWINDOW window) {
     return std::nullopt;
 
   const auto TEXTURE = SURFACE->m_current.texture;
-  if (!TEXTURE || TEXTURE->m_texID == 0 || (TEXTURE->m_type != Render::TEXTURE_RGBA && TEXTURE->m_type != Render::TEXTURE_RGBX))
+  if (!TEXTURE || TEXTURE->m_texID == 0 || TEXTURE->m_size.x < 1 || TEXTURE->m_size.y < 1 ||
+      (TEXTURE->m_type != Render::TEXTURE_RGBA && TEXTURE->m_type != Render::TEXTURE_RGBX))
     return std::nullopt;
 
   // A Wayland window's geometry leaves out the shadows a client draws around it.

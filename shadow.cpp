@@ -67,3 +67,12 @@ bool omarchyHookShadows(HANDLE handle) {
   }
   return g_pShadowHook1 || g_pShadowHook2;
 }
+
+void omarchyUnhookShadows(HANDLE handle) {
+  for (auto *slot : {&g_pShadowHook1, &g_pShadowHook2}) {
+    if (!*slot)
+      continue;
+    HyprlandAPI::removeFunctionHook(handle, *slot);
+    *slot = nullptr;
+  }
+}

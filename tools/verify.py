@@ -24,6 +24,7 @@ tty.setraw(0)
 os.write(1, b'\x1b[?1004h\x1b[?25l\x1b]11;#d8e0f0\x1b\\')
 while True:
   events = os.read(0, 64)
+  if not events: break
   if b'\x1b[I' in events: os.write(1, b'\x1b]11;#d8e0f0\x1b\\')
   if b'\x1b[O' in events: os.write(1, b'\x1b]11;#404858\x1b\\')
 """
@@ -625,10 +626,11 @@ end
                           'sleep', '30'])
     lw = wait_for(lambda: next((w for w in clients() if w['class'] == 'omarchy-titlebars-light'), None), 'Light client did not map')
     time.sleep(1)
-    content = pixel(lw['at'][0] + 200, lw['at'][1] + 2)
+    light_mid = lw['at'][0] + lw['size'][0] // 2
+    content = pixel(light_mid, lw['at'][1] + 2)
     assert sum(content) > 600, content
-    assert pixel(lw['at'][0] + 200, lw['at'][1] - 25) == content, (pixel(lw['at'][0] + 200, lw['at'][1] - 25), content)
-    assert any(sum(pixel(lw['at'][0] + x, lw['at'][1] - 15)) < 300 for x in range(7, 200)), 'the title does not read on a light bar'
+    assert pixel(light_mid, lw['at'][1] - 25) == content, (pixel(light_mid, lw['at'][1] - 25), content)
+    assert any(sum(pixel(lw['at'][0] + x, lw['at'][1] - 15)) < 300 for x in range(7, min(200, lw['size'][0]))), 'the title does not read on a light bar'
     capture('app-color')
 
     # An app that recolors itself as it gains and loses focus takes its bar
@@ -662,8 +664,9 @@ end
                           '-o', 'colors-dark.alpha=0.15', '-o', 'colors-light.alpha=0.15', 'sleep', '30'])
     fw = wait_for(lambda: next((w for w in clients() if w['class'] == 'omarchy-titlebars-faint'), None), 'Faint client did not map')
     time.sleep(1)
-    assert sum(pixel(fw['at'][0] + 200, fw['at'][1] - 25)) < 300, pixel(fw['at'][0] + 200, fw['at'][1] - 25)
-    assert any(sum(pixel(fw['at'][0] + x, fw['at'][1] - 15)) > 450 for x in range(7, 200)), 'the title does not read on a see-through bar'
+    faint_mid = fw['at'][0] + fw['size'][0] // 2
+    assert sum(pixel(faint_mid, fw['at'][1] - 25)) < 300, pixel(faint_mid, fw['at'][1] - 25)
+    assert any(sum(pixel(fw['at'][0] + x, fw['at'][1] - 15)) > 450 for x in range(7, min(200, fw['size'][0]))), 'the title does not read on a see-through bar'
     capture('app-color-faint')
     stop_client(faint)
     ctl('eval', 'hl.config({ plugin = { hyprbars = { bar_color_from_app = false } } })')

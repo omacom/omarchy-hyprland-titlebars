@@ -7,3 +7,4 @@
 // would show through such a bar on a see-through window. False if Hyprland's
 // shadow drawing could not be hooked.
 bool omarchyHookShadows(HANDLE handle);
+void omarchyUnhookShadows(HANDLE handle);

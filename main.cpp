@@ -326,6 +326,8 @@ static void exitOmarchyFloating() {
   if (g_pHyprRenderer)
     g_pHyprRenderer->context().m_pass.removeAllOfType("COmarchyFloatingBarPassElement");
 
+  omarchyUnhookShadows(OMARCHY_FLOATING_PHANDLE);
+
   Desktop::Rule::windowEffects()->unregisterEffect(g_pOmarchyFloatingGlobalState->barColorRuleIdx);
   Desktop::Rule::windowEffects()->unregisterEffect(g_pOmarchyFloatingGlobalState->titleColorRuleIdx);
   Desktop::Rule::windowEffects()->unregisterEffect(g_pOmarchyFloatingGlobalState->nobarRuleIdx);
