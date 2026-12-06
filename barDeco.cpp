@@ -9,6 +9,11 @@
 #include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
 #include <hyprland/src/desktop/view/LayerSurface.hpp>
 #include <hyprland/src/helpers/MiscFunctions.hpp>
+#include <hyprland/src/desktop/view/window/WindowGroupMembership.hpp>
+#include <hyprland/src/desktop/view/Group.hpp>
+#include <hyprland/src/desktop/view/window/WindowFullscreenPolicy.hpp>
+#include <hyprland/src/desktop/view/window/WindowMetadata.hpp>
+#include <hyprland/src/ipc/s2/S2.hpp>
 #include <hyprland/src/managers/SeatManager.hpp>
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/render/Renderer.hpp>
@@ -34,10 +39,53 @@
 
 #include <algorithm>
 #include <climits>
+#include <ranges>
 
 using namespace Render::GL;
 
 static CHyprColor configColor(Config::INTEGER color) { return CHyprColor{static_cast<uint64_t>(color)}; }
+
+constexpr double CONTROL_HOVER_SIZE = 24;
+// Tab controls are drawn at the size of a default window control.
+constexpr float CONTROL_SHAPE_SIZE = 20;
+
+static SP<Render::ITexture> drawButtonShape(const std::string &shape, const CHyprColor &color, const float buttonSize, const float scale);
+
+static void renderControlHover(Render::CRenderContext &ctx, const CBox &slot, float scale, CHyprColor color, float alpha) {
+  const auto size = std::min({std::round(CONTROL_HOVER_SIZE * scale), slot.w, slot.h});
+  CBox hover = {slot.x + (slot.w - size) / 2, slot.y + (slot.h - size) / 2, size, size};
+  color.a = 0.18 * alpha;
+  g_pHyprOpenGL->renderRect(ctx, hover.round(), color, {});
+}
+
+static double titlebarRuleWidth(float scale) {
+  return std::max(1.0, std::round(static_cast<double>(scale)));
+}
+
+static CHyprColor titlebarRuleColor(CHyprColor color, float alpha) {
+  color.a = 0.22F * alpha;
+  return color;
+}
+
+static void renderTitlebarUnderline(Render::CRenderContext &ctx, const CBox &bar, float scale, CHyprColor color, float alpha,
+                                    const std::optional<CBox> &activeTab = std::nullopt) {
+  if (bar.w < 1 || bar.h < 1)
+    return;
+
+  const auto height = std::min(bar.h, titlebarRuleWidth(scale));
+  const auto ruleColor = titlebarRuleColor(color, alpha);
+  const auto draw = [&](double left, double right) {
+    if (right > left)
+      g_pHyprOpenGL->renderRect(ctx, {left, bar.y + bar.h - height, right - left, height}, ruleColor, {});
+  };
+  const auto right = bar.x + bar.w;
+  if (activeTab && activeTab->w > 0) {
+    draw(bar.x, std::clamp(activeTab->x, bar.x, right));
+    draw(std::clamp(activeTab->x + activeTab->w, bar.x, right), right);
+  } else {
+    draw(bar.x, right);
+  }
+}
 
 static std::string windowCommand(std::string command, const PHLWINDOW &window) {
   // Resolve the decoration owner synchronously. An asynchronously spawned
@@ -74,6 +122,7 @@ COmarchyFloatingHyprBar::COmarchyFloatingHyprBar(PHLWINDOW pWindow) : IHyprWindo
 }
 
 COmarchyFloatingHyprBar::~COmarchyFloatingHyprBar() {
+  finishTabDrag();
   clearTopEdgeCursor();
   if (g_pOmarchyFloatingGlobalState)
     std::erase(g_pOmarchyFloatingGlobalState->bars, m_self);
@@ -104,7 +153,10 @@ std::string COmarchyFloatingHyprBar::getDisplayName() { return "Hyprbar"; }
 
 bool COmarchyFloatingHyprBar::inputIsValid() {
   const auto PWINDOW = m_pWindow.lock();
-  if (m_hidden || !validMapped(PWINDOW) || !g_pOmarchyFloatingGlobalState->config.enabled->value())
+  if (m_hidden || !validMapped(PWINDOW) || !PWINDOW->m_ruleApplicator->decorate().valueOrDefault() ||
+      !g_pOmarchyFloatingGlobalState->config.enabled->value() ||
+      (PWINDOW->grouping().group() && PWINDOW->grouping().group()->current() != PWINDOW) ||
+      Fullscreen::controller()->getFullscreenModes(PWINDOW).internal == Fullscreen::FSMODE_FULLSCREEN)
     return false;
 
   if (g_pSeatManager->m_seatGrab && (!PWINDOW->wlSurface() || !g_pSeatManager->m_seatGrab->accepts(PWINDOW->wlSurface()->resource())))
@@ -155,7 +207,7 @@ void COmarchyFloatingHyprBar::onMouseButton(Event::SCallbackInfo &info, IPointer
     return;
   }
 
-  if (!inputIsValid())
+  if (info.cancelled || !inputIsValid())
     return;
 
   handleDownEvent(info, std::nullopt);
@@ -184,6 +236,13 @@ void COmarchyFloatingHyprBar::onMouseMove(Vector2D coords) {
   // them, also with hardware cursors.
   damageOnButtonHover();
   updateTopEdgeCursor();
+
+  if (m_pendingTabDrag) {
+    constexpr double DETACH_MARGIN = 12;
+    if (!m_pendingTabDrag->sourceBar.copy().expand(DETACH_MARGIN).containsPoint(coords))
+      detachTab(coords);
+    return;
+  }
 
   if (!m_bDragPending || m_bTouchEv || !validMapped(m_pWindow) || m_touchId != 0)
     return;
@@ -266,8 +325,11 @@ void COmarchyFloatingHyprBar::handleDownEvent(Event::SCallbackInfo &info, std::o
   info.cancelled = true;
   m_bCancelledDown = true;
 
-  if (doButtonPress(BARPADDING, BARBUTTONPADDING, HEIGHT, COORDS, BUTTONSRIGHT))
+  if (doButtonPress(BARPADDING, BARBUTTONPADDING, HEIGHT, COORDS, BUTTONSRIGHT) || handleTabPress(COORDS)) {
+    m_lastMouseDown = {};
+    m_bDragPending = false;
     return;
+  }
 
   if (!ON_DOUBLE_CLICK.empty() &&
       std::chrono::duration_cast<std::chrono::milliseconds>(Time::steadyNow() - m_lastMouseDown).count() < 400 /* Arbitrary delay I found suitable */) {
@@ -385,6 +447,8 @@ void COmarchyFloatingHyprBar::handleUpEvent(Event::SCallbackInfo &info) {
     info.cancelled = true;
 
   m_bCancelledDown = false;
+  m_pendingTabDrag.reset();
+  finishTabDrag();
 
   if (m_bDraggingThis) {
     const bool MOVING = !m_bTouchEv && g_layoutManager->dragController()->mode() == MBIND_MOVE;
@@ -455,6 +519,264 @@ void COmarchyFloatingHyprBar::keepTitlebarReachable() {
   LOG(Log::DEBUG, "[hyprbars] Moved {:x} to keep its titlebar reachable", (uintptr_t)window.get());
 }
 
+auto COmarchyFloatingHyprBar::visibleButtons() {
+  const auto window = m_pWindow.lock();
+  // The window controls belong to a floating window's titlebar. A tiled group
+  // keeps only its tab strip, as a tiled window has no titlebar of its own.
+  const bool floating = window && window->isFloating();
+  return g_pOmarchyFloatingGlobalState->buttons | std::views::filter([floating](const auto &) { return floating; });
+}
+
+bool COmarchyFloatingHyprBar::hasTabs() const {
+  const auto window = m_pWindow.lock();
+  if (!g_pOmarchyFloatingGlobalState->config.groupTabs->value() || !window)
+    return false;
+
+  if (window->grouping().group() && window->grouping().group()->size() > 1)
+    return true;
+
+  // A tiled window has no titlebar of its own: only a group keeps its tab
+  // strip there. A floating window an app can open more of is shown as a
+  // single tab with a new-window button; dialogs keep their plain titlebar.
+  if (!window->isFloating())
+    return false;
+
+  const auto workspace = window->m_workspace;
+  const auto traits = window->backend().traits();
+  return workspace && workspace->type() != Workspace::eWorkspaceType::SPECIAL && !(window->m_state & Desktop::View::WINDOW_STATE_PINNED) &&
+         !traits.modal && !traits.transient && omarchyAppCanLaunch(window->metadata().appID());
+}
+
+CBox COmarchyFloatingHyprBar::TabStrip::tab(size_t index) const {
+  return {first.x + index * step, first.y, first.w, first.h};
+}
+
+CBox COmarchyFloatingHyprBar::TabStrip::close(size_t index) const {
+  const auto box = tab(index);
+  if (box.w < 29 || box.h < 16)
+    return {};
+  const double width = std::min(box.h, box.w >= 52 ? CONTROL_HOVER_SIZE : 15.0);
+  return {box.x + box.w - width - 3, box.y + (box.h - width) / 2, width, width};
+}
+
+COmarchyFloatingHyprBar::TabStrip COmarchyFloatingHyprBar::tabStrip() {
+  constexpr double MAX_TAB_WIDTH = 200;
+  constexpr double DRAG_SPACE = 36;
+  constexpr double ADD_WIDTH = 26;
+  const auto &config = g_pOmarchyFloatingGlobalState->config;
+  const auto size = assignedBoxGlobal().size();
+  const auto padding = config.barPadding->value();
+  const auto buttonPadding = config.barButtonPadding->value();
+  const auto buttonCount = getVisibleButtonCount(buttonPadding, padding, size, 1);
+  double controlsWidth = 0;
+  for (const auto &button : visibleButtons() | std::views::take(buttonCount))
+    controlsWidth += button.size + buttonPadding;
+
+  const bool buttonsLeft = config.barButtonsAlignment->value() == "left";
+  const auto x = buttonsLeft ? controlsWidth + padding : 0.0;
+  const auto rightInset = buttonsLeft ? padding : controlsWidth + padding;
+  const auto availableWidth = std::max(0.0, size.x - x - rightInset);
+  const auto group = m_pWindow->grouping().group();
+  const auto tabCount = group ? group->size() : size_t{1};
+  const auto addWidth = availableWidth >= 42 && m_pWindow && m_pWindow->isFloating() ? ADD_WIDTH : 0.0;
+  const auto dragSpace = std::clamp(availableWidth - addWidth - 36.0 * tabCount, 0.0, DRAG_SPACE);
+  const auto tabsWidth = availableWidth - addWidth - dragSpace;
+  const auto step = std::min(MAX_TAB_WIDTH, tabsWidth / tabCount);
+  const auto gap = std::min(1.0, step / 5.0);
+  const auto addHeight = std::min(size.y, ADD_WIDTH);
+  const auto end = x + tabCount * step;
+  return {{x, 0, step - gap, size.y}, {end, (size.y - addHeight) / 2, addWidth, addHeight},
+          step, tabCount, omarchyAppCanLaunch(m_pWindow->metadata().appID())};
+}
+
+bool COmarchyFloatingHyprBar::handleTabPress(const Vector2D &coords) {
+  if (!hasTabs())
+    return false;
+
+  const auto strip = tabStrip();
+  if (strip.add.w > 0 && strip.add.containsPoint(coords)) {
+    if (strip.canLaunch && !omarchyLaunchWindow(m_pWindow->metadata().appID()))
+      HyprlandAPI::addNotification(OMARCHY_FLOATING_PHANDLE, "Could not open a new app window", CHyprColor(0xfff7768e), 3500);
+    return true;
+  }
+
+  const auto owner = m_pWindow.lock();
+  const auto group = owner->grouping().group();
+  for (size_t i = 0; i < strip.count; ++i) {
+    auto tab = strip.tab(i);
+    if (tab.w <= 0 || !tab.containsPoint(coords))
+      continue;
+    const auto member = group ? group->fromIndex(i) : owner;
+    if (!member)
+      return true;
+
+    const auto close = strip.close(i);
+    if (close.w > 0 && close.containsPoint(coords)) {
+      (void)Config::Actions::closeWindow(member);
+    } else if (group) {
+      if (!m_bTouchEv && group->size() > 1 && !group->locked() && !Desktop::windowState()->groupsLocked())
+        m_pendingTabDrag = TabDrag{member, assignedBoxGlobal(), coords - tab.pos()};
+      group->setCurrent(member);
+      if (member->isFloating())
+        Desktop::windowState()->raise(member);
+    }
+    return true;
+  }
+  return false;
+}
+
+void COmarchyFloatingHyprBar::detachTab(const Vector2D &cursor) {
+  const auto drag = *m_pendingTabDrag;
+  m_pendingTabDrag.reset();
+  const auto member = drag.member.lock();
+  const auto owner = m_pWindow.lock();
+  if (!validMapped(member) || !owner || !member->grouping().group() || member->grouping().group() != owner->grouping().group() ||
+      member->grouping().group()->size() < 2 || member->grouping().group()->locked() || Desktop::windowState()->groupsLocked() ||
+      g_layoutManager->dragController()->target())
+    return;
+
+  const auto group = member->grouping().group();
+  const auto &fullscreen = Fullscreen::controller();
+  const auto mode = fullscreen->getFullscreenModes(member).internal;
+  if (mode == Fullscreen::FSMODE_FULLSCREEN)
+    return;
+  const bool maximized = mode == Fullscreen::FSMODE_MAXIMIZED;
+  const bool layoutManaged = maximized && fullscreen->layoutManagedFS(member);
+  if (maximized)
+    fullscreen->setFullscreenMode(member, Fullscreen::FSMODE_NONE);
+
+  group->remove(member);
+  (void)Config::Actions::floatWindow(Config::Actions::TOGGLE_ACTION_ENABLE, member);
+  if (maximized && group->current()) {
+    member->fullscreenPolicy().setAllowedOverFullscreen(true);
+    fullscreen->setFullscreenMode(group->current(), Fullscreen::FSMODE_MAXIMIZED, std::nullopt, layoutManaged);
+  }
+
+  const auto target = member->layoutTarget();
+  auto box = target->position();
+  const auto top = member->getFullWindowReservedArea().topLeft.y;
+  box.x = cursor.x - std::clamp(drag.grabOffset.x, 0.0, box.w);
+  const auto barHeight = static_cast<double>(g_pOmarchyFloatingGlobalState->config.barHeight->value());
+  box.y = cursor.y + top - std::clamp(drag.grabOffset.y, 0.0, barHeight);
+  g_layoutManager->setTargetGeom(box, target);
+  target->warpPositionSize();
+
+  IPC::Socket2::sock()->postEvent(IPC::Socket2::SEvent{.event = "moveoutofgroup", .data = std::format("{:x}", reinterpret_cast<uintptr_t>(member.get()))});
+  g_layoutManager->beginDragTarget(target, MBIND_MOVE);
+  if (g_layoutManager->dragController()->target() == target)
+    m_detachedTab = member;
+}
+
+void COmarchyFloatingHyprBar::finishTabDrag() {
+  const auto member = m_detachedTab.lock();
+  m_detachedTab.reset();
+  if (!member || g_layoutManager->dragController()->target() != member->layoutTarget())
+    return;
+
+  // Keep an explicitly detached tab separate when it is dropped over a group.
+  // Group rules can no longer be set from a plugin, so undo any merge the drop made.
+  g_layoutManager->endDragTarget();
+  if (const auto group = member->grouping().group(); group && group->size() > 1) {
+    group->remove(member);
+    (void)Config::Actions::floatWindow(Config::Actions::TOGGLE_ACTION_ENABLE, member);
+  }
+  member->presentation().updateDecorations();
+}
+
+void COmarchyFloatingHyprBar::renderTabs(Render::CRenderContext &ctx, const CBox &barBox, float scale, float alpha) {
+  const auto group = m_pWindow->grouping().group();
+  const auto &config = g_pOmarchyFloatingGlobalState->config;
+  const auto textColor = m_bForcedTitleColor.value_or(configColor(config.textColor->value()));
+  const int fontSize = std::max(1, static_cast<int>(std::round(config.barTextSize->value() * scale)));
+  const auto strip = tabStrip();
+  const auto selectedIndex = group ? group->getCurrentIdx() : size_t{0};
+  m_tabLabels.resize(strip.count);
+  if (!m_tabCloseIcon || scale != m_tabIconScale || m_bTitleColorChanged) {
+    m_tabIconScale = scale;
+    // Drawn like the window controls' shapes, so they share their frame and stroke.
+    m_tabCloseIcon = drawButtonShape("close", textColor, CONTROL_SHAPE_SIZE, scale);
+    m_tabAddIcon = drawButtonShape("add", textColor, CONTROL_SHAPE_SIZE, scale);
+  }
+
+  const auto place = [&](CBox box) { return box.scale(scale).translate(barBox.pos()).round(); };
+  const auto drawControl = [&](const CBox &box, const SP<Render::ITexture> &icon, float opacity, bool hovered) {
+    if (hovered)
+      renderControlHover(ctx, box, scale, textColor, alpha);
+    if (icon && box.w >= icon->m_size.x && box.h >= icon->m_size.y) {
+      const auto size = icon->m_size;
+      CBox glyph = {box.x + std::round((box.w - size.x) / 2), box.y + std::round((box.h - size.y) / 2), size.x, size.y};
+      g_pHyprOpenGL->renderTexture(ctx, icon, glyph, {.a = opacity * alpha});
+    }
+  };
+
+  if (strip.add.w > 0)
+    drawControl(place(strip.add), m_tabAddIcon, strip.canLaunch ? 1.F : 0.32F, strip.canLaunch && m_hoveredTabControl == -1);
+
+  for (size_t i = 0; i < strip.count; ++i) {
+    const auto member = group ? group->fromIndex(i) : m_pWindow.lock();
+    if (!member)
+      continue;
+
+    const auto box = place(strip.tab(i));
+    if (box.w < 1 || box.h < 1)
+      continue;
+
+    const bool selected = i == selectedIndex;
+    if (!selected) {
+      auto inactiveFill = textColor;
+      inactiveFill.a = 0.09F * alpha;
+      g_pHyprOpenGL->renderRect(ctx, box, inactiveFill, {});
+    }
+    const int inset = std::round(9 * scale);
+    const auto close = strip.close(i);
+    if (close.w > 0)
+      drawControl(place(close), m_tabCloseIcon, selected ? 1.F : 0.68F, m_hoveredTabControl == static_cast<int>(i + 1));
+
+    const int labelWidth = static_cast<int>(box.w - close.w * scale) - 2 * inset;
+    if (labelWidth < fontSize)
+      continue;
+
+    const auto &title = member->metadata().title().empty() ? member->metadata().appID() : member->metadata().title();
+    auto &label = m_tabLabels[i];
+    const int baseWeight = config.barTextWeight->value().m_value;
+    const int weight = selected ? std::clamp(baseWeight + 200, 700, 1000) : baseWeight;
+    if (label.title != title || label.width != labelWidth || label.fontSize != fontSize ||
+        label.fontWeight != weight || m_bTitleColorChanged) {
+      label = {title, labelWidth, fontSize, weight,
+               g_pHyprRenderer->renderText(title, textColor, fontSize, false, config.barTextFont->value(), labelWidth, weight)};
+    }
+
+    if (label.texture) {
+      const auto size = label.texture->m_size;
+      CBox labelBox = {box.x + inset, box.y + std::round((box.h - size.y) / 2), size.x, size.y};
+      g_pHyprOpenGL->renderTexture(ctx, label.texture, labelBox, {.a = (selected ? 1.F : 0.68F) * alpha});
+    }
+  }
+  const auto activeBox = place(strip.tab(selectedIndex));
+  const auto stroke = titlebarRuleWidth(scale);
+  const auto topInset = std::round(7 * scale);
+  const auto dividerHeight = barBox.h - topInset - stroke;
+  const auto dividerColor = titlebarRuleColor(textColor, alpha);
+  const auto drawDivider = [&](double x) {
+    if (dividerHeight > 0 && x >= barBox.x && x + stroke <= barBox.x + barBox.w)
+      g_pHyprOpenGL->renderRect(ctx, {x, barBox.y + topInset, stroke, dividerHeight}, dividerColor, {});
+  };
+  if (selectedIndex == 0 && activeBox.w > 0)
+    drawDivider(activeBox.x - stroke);
+  for (size_t i = 0; i < strip.count; ++i) {
+    const auto box = place(strip.tab(i));
+    if (box.w < stroke)
+      continue;
+    if (i == selectedIndex)
+      drawDivider(box.x + box.w);
+    else if (i + 1 == selectedIndex)
+      drawDivider(activeBox.x - stroke);
+    else if (i + 1 < strip.count || strip.add.w > 0)
+      drawDivider(box.x + box.w - stroke);
+  }
+  renderTitlebarUnderline(ctx, barBox, scale, textColor, alpha, activeBox);
+}
+
 bool COmarchyFloatingHyprBar::doButtonPress(Config::INTEGER barPadding, Config::INTEGER barButtonPadding, Config::INTEGER barHeight, Vector2D COORDS,
                                             const bool BUTTONSRIGHT) {
   // check if on a button
@@ -462,8 +784,7 @@ bool COmarchyFloatingHyprBar::doButtonPress(Config::INTEGER barPadding, Config::
   const auto visibleCount = getVisibleButtonCount(barButtonPadding, barPadding, BARBUF, 1.0f);
   float offset = barPadding;
 
-  for (size_t i = 0; i < visibleCount; ++i) {
-    auto &b = g_pOmarchyFloatingGlobalState->buttons[i];
+  for (auto &b : visibleButtons() | std::views::take(visibleCount)) {
     Vector2D currentPos = Vector2D{(BUTTONSRIGHT ? BARBUF.x - b.size - offset : offset), (BARBUF.y - b.size) / 2.0}.floor();
 
     if (VECINRECT(COORDS, currentPos.x, currentPos.y, currentPos.x + b.size, currentPos.y + b.size)) {
@@ -487,7 +808,7 @@ void COmarchyFloatingHyprBar::renderBarTitle(const Vector2D &bufferSize, const f
   const auto BARBUTTONPADDING = g_pOmarchyFloatingGlobalState->config.barButtonPadding->value();
 
   float buttonSizes = BARBUTTONPADDING;
-  for (auto &b : g_pOmarchyFloatingGlobalState->buttons) {
+  for (auto &b : visibleButtons()) {
     buttonSizes += b.size + BARBUTTONPADDING;
   }
 
@@ -573,8 +894,9 @@ SP<Render::ITexture> COmarchyFloatingHyprBar::iconTexture(const float scale) {
 // out in whole physical pixels: a tenth of the button for the stroke, half of
 // it for the frame.
 static SP<Render::ITexture> drawButtonShape(const std::string &shape, const CHyprColor &color, const float buttonSize, const float scale) {
-  const bool MINIMIZE = shape == "minimize", MAXIMIZE = shape == "maximize", TILE = shape == "tile", CLOSE = shape == "close";
-  if (!MINIMIZE && !MAXIMIZE && !TILE && !CLOSE)
+  const bool MINIMIZE = shape == "minimize", MAXIMIZE = shape == "maximize", TILE = shape == "tile", CLOSE = shape == "close",
+             ADD = shape == "add";
+  if (!MINIMIZE && !MAXIMIZE && !TILE && !CLOSE && !ADD)
     return nullptr;
 
   const int SIZE   = std::max(1, static_cast<int>(std::round(buttonSize * scale)));
@@ -605,6 +927,11 @@ static SP<Render::ITexture> drawButtonShape(const std::string &shape, const CHyp
     cairo_move_to(CAIRO, TO, FROM);
     cairo_line_to(CAIRO, FROM, TO);
     cairo_stroke(CAIRO);
+  } else if (ADD) {
+    // A tab strip's new-window sign: the minimize bar crossed by its upright.
+    cairo_rectangle(CAIRO, ORIGIN, MIDDLE - STROKE / 2.0, frame, STROKE);
+    cairo_rectangle(CAIRO, MIDDLE - STROKE / 2.0, ORIGIN, STROKE, frame);
+    cairo_fill(CAIRO);
   } else {
     cairo_rectangle(CAIRO, ORIGIN + STROKE / 2.0, ORIGIN + STROKE / 2.0, frame - STROKE, frame - STROKE);
     cairo_stroke(CAIRO);
@@ -628,7 +955,7 @@ size_t COmarchyFloatingHyprBar::getVisibleButtonCount(Config::INTEGER barButtonP
   float availableSpace = bufferSize.x - barPadding * scale * 2;
   size_t count = 0;
 
-  for (const auto &button : g_pOmarchyFloatingGlobalState->buttons) {
+  for (const auto &button : visibleButtons()) {
     const float buttonSpace = (std::max(0.0f, button.size) + barButtonPadding) * scale;
     if (availableSpace >= buttonSpace) {
       count++;
@@ -653,8 +980,9 @@ void COmarchyFloatingHyprBar::renderBarButtons(Render::CRenderContext &ctx, CBox
   const auto visibleCount = getVisibleButtonCount(BARBUTTONPADDING, BARPADDING, Vector2D{(int)assignedBoxGlobal().w, 0}, 1.0f);
 
   float offset = BARPADDING * scale;
-  for (size_t i = 0; i < visibleCount; ++i) {
-    auto &button = g_pOmarchyFloatingGlobalState->buttons[i];
+  size_t index = 0;
+  for (auto &button : visibleButtons() | std::views::take(visibleCount)) {
+    const auto i = index++;
     const auto scaledButtonSize = button.size * scale;
     const auto scaledButtonsPad = BARBUTTONPADDING * scale;
 
@@ -715,8 +1043,9 @@ void COmarchyFloatingHyprBar::renderBarButtonsText(Render::CRenderContext &ctx, 
   float offset = BARPADDING * scale;
   float noScaleOffset = BARPADDING;
 
-  for (size_t i = 0; i < visibleCount; ++i) {
-    auto &button = g_pOmarchyFloatingGlobalState->buttons[i];
+  size_t index = 0;
+  for (auto &button : visibleButtons() | std::views::take(visibleCount)) {
+    const auto i = index++;
     const auto scaledButtonSize = button.size * scale;
     const auto scaledButtonsPad = BARBUTTONPADDING * scale;
 
@@ -782,7 +1111,8 @@ void COmarchyFloatingHyprBar::draw(Render::CRenderContext &ctx, PHLMONITOR pMoni
 
   const auto PWINDOW = m_pWindow.lock();
 
-  if (!PWINDOW->m_ruleApplicator->decorate().valueOrDefault())
+  if (!PWINDOW->m_ruleApplicator->decorate().valueOrDefault() ||
+      Fullscreen::controller()->getFullscreenModes(PWINDOW).internal == Fullscreen::FSMODE_FULLSCREEN)
     return;
 
   auto data = COmarchyFloatingBarPassElement::SBarData{m_self, a};
@@ -943,7 +1273,8 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
   }
   const auto ICONTEX = iconTexture(pMonitor->m_scale);
 
-  if (ENABLETITLE) {
+  const bool tabbed = hasTabs();
+  if (ENABLETITLE && !tabbed) {
     // The app's name is steadier than a window title, which for a web app is often
     // just its domain or the page it is on. Windows no launcher claims keep theirs.
     std::string title = omarchyAppName(PWINDOW->metadata().appID());
@@ -973,33 +1304,38 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
   }
 
   CBox textBox = {titleBarBox.x, titleBarBox.y, BARBUF.x, BARBUF.y};
-  const bool SHOWTITLE = ENABLETITLE && m_pTextTex;
-  if (SHOWTITLE || ICONTEX) {
+  if (tabbed)
+    renderTabs(ctx, textBox, pMonitor->m_scale, a);
+  else
+    m_tabLabels.clear();
+  const bool SHOWTITLE = !tabbed && ENABLETITLE && m_pTextTex;
+  const SP<Render::ITexture> SHOWICON = tabbed ? SP<Render::ITexture>{} : ICONTEX;
+  if (SHOWTITLE || SHOWICON) {
     const auto BARPADDING = g_pOmarchyFloatingGlobalState->config.barPadding->value();
     const auto BARBUTTONPADDING = g_pOmarchyFloatingGlobalState->config.barButtonPadding->value();
     const auto ALIGN = g_pOmarchyFloatingGlobalState->config.barTextAlign->value();
 
     float buttonSizes = BARBUTTONPADDING;
-    for (auto &b : g_pOmarchyFloatingGlobalState->buttons) {
+    for (auto &b : visibleButtons()) {
       buttonSizes += b.size + BARBUTTONPADDING;
     }
 
     const auto scaledBorderSize = PWINDOW->presentation().borderSize() * pMonitor->m_scale;
     const auto scaledButtonsSize = buttonSizes * pMonitor->m_scale;
     const auto scaledBarPadding = BARPADDING * pMonitor->m_scale;
-    const auto scaledIconSize = ICONTEX ? std::round(iconSize() * pMonitor->m_scale) : 0.0;
-    const auto scaledIconSpace = ICONTEX ? std::round(iconSpace() * pMonitor->m_scale) : 0.0;
+    const auto scaledIconSize = SHOWICON ? std::round(iconSize() * pMonitor->m_scale) : 0.0;
+    const auto scaledIconSpace = SHOWICON ? std::round(iconSpace() * pMonitor->m_scale) : 0.0;
     // The icon and the title are placed as one: left with the icon first, or
     // centered together. With the title off, the icon sits on its own.
     const auto groupWidth = SHOWTITLE ? (m_pTextTex->m_size.x + scaledIconSpace) : scaledIconSize;
     const auto groupOffset = ALIGN == "left" ? std::round(scaledBarPadding + (BUTTONSRIGHT ? 0 : scaledButtonsSize))
                                              : std::round((BARBUF.x - scaledBorderSize) / 2.0 - groupWidth / 2.0);
 
-    if (ICONTEX) {
+    if (SHOWICON) {
       const auto availableWidth = BARBUF.x - scaledBarPadding * 2 - scaledButtonsSize - (ALIGN != "left" ? scaledButtonsSize : 0);
       if (availableWidth >= scaledIconSize) {
         CBox iconBox = {textBox.x + groupOffset, textBox.y + std::round((BARBUF.y - scaledIconSize) / 2.0), scaledIconSize, scaledIconSize};
-        g_pHyprOpenGL->renderTexture(ctx, ICONTEX, iconBox, {.a = a});
+        g_pHyprOpenGL->renderTexture(ctx, SHOWICON, iconBox, {.a = a});
       }
     }
 
@@ -1044,6 +1380,11 @@ void COmarchyFloatingHyprBar::onConfigReloaded() {
   m_pTextTex = nullptr;
   m_titleTexByScale.clear();
   m_iconTexByScale.clear();
+  m_tabLabels.clear();
+  m_tabCloseIcon = nullptr;
+  m_tabAddIcon = nullptr;
+  if (const auto window = m_pWindow.lock(); window)
+    updateRules();
 
   g_pDecorationPositioner->repositionDeco(this);
 
@@ -1108,7 +1449,7 @@ void COmarchyFloatingHyprBar::updateRules() {
     m_hidden = m_bFollowsDecorationMode ? !m_bWantsServerDecorations : truthy(NOBAR);
   }
   const auto workspaceTag = g_pOmarchyFloatingGlobalState->config.workspaceTag->value();
-  if (!workspaceTag.empty())
+  if (!workspaceTag.empty() && !hasTabs())
     m_hidden = m_hidden || !PWINDOW->isFloating() || !PWINDOW->m_ruleApplicator->m_tagKeeper.isTagged(workspaceTag);
   if (PWINDOW->m_ruleApplicator->m_otherProps.props.contains(g_pOmarchyFloatingGlobalState->barColorRuleIdx))
     m_bForcedBarColor = CHyprColor(
@@ -1151,8 +1492,9 @@ void COmarchyFloatingHyprBar::damageOnButtonHover() {
   const auto COORDS = cursorRelativeToBar();
 
   unsigned int hoverState = 0;
-  for (size_t i = 0; i < visibleCount; ++i) {
-    const auto &b = g_pOmarchyFloatingGlobalState->buttons[i];
+  size_t index = 0;
+  for (const auto &b : visibleButtons() | std::views::take(visibleCount)) {
+    const auto i = index++;
     Vector2D currentPos = Vector2D{(BUTTONSRIGHT ? BARBUF.x - b.size - offset : offset), (BARBUF.y - b.size) / 2.0}.floor();
 
     if (i < 32 && VECINRECT(COORDS, currentPos.x, currentPos.y, currentPos.x + b.size, currentPos.y + b.size))
@@ -1161,8 +1503,25 @@ void COmarchyFloatingHyprBar::damageOnButtonHover() {
     offset += BARBUTTONPADDING + b.size;
   }
 
-  if (hoverState != m_iButtonHoverState) {
+  int tabControl = 0;
+  if (!m_hidden && validMapped(m_pWindow) && !m_pWindow->isHidden() && hasTabs()) {
+    const auto strip = tabStrip();
+    if (strip.canLaunch && strip.add.w > 0 && strip.add.containsPoint(COORDS))
+      tabControl = -1;
+    else {
+      for (size_t i = 0; i < strip.count; ++i) {
+        const auto box = strip.close(i);
+        if (box.w > 0 && box.containsPoint(COORDS)) {
+          tabControl = static_cast<int>(i + 1);
+          break;
+        }
+      }
+    }
+  }
+
+  if (hoverState != m_iButtonHoverState || tabControl != m_hoveredTabControl) {
     m_iButtonHoverState = hoverState;
+    m_hoveredTabControl = tabControl;
     damageEntire();
   }
 }

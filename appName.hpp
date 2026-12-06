@@ -18,3 +18,5 @@ std::string omarchyAppIcon(const std::string& windowClass);
 // Drops the cached desktop entries and resolved icon paths so the next lookup
 // picks up icon set or entry changes after a config reload.
 void omarchyAppCacheInvalidate();
+bool omarchyAppCanLaunch(const std::string& windowClass);
+bool omarchyLaunchWindow(const std::string& windowClass);

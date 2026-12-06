@@ -91,6 +91,23 @@ private:
   SP<Render::ITexture> iconTexture(const float scale);
   float iconSize();
   float iconSpace();
+  bool hasTabs() const;
+  struct TabStrip {
+    CBox first;
+    CBox add;
+    double step = 0;
+    size_t count = 0;
+    bool canLaunch = false;
+
+    CBox tab(size_t index) const;
+    CBox close(size_t index) const;
+  };
+  TabStrip tabStrip();
+  bool handleTabPress(const Vector2D &coords);
+  void detachTab(const Vector2D &cursor);
+  void finishTabDrag();
+  void renderTabs(Render::CRenderContext &ctx, const CBox &barBox, float scale, float alpha);
+  auto visibleButtons();
   void renderBarButtons(Render::CRenderContext &ctx, CBox *barBox, const float scale, const float a);
   void renderBarButtonsText(Render::CRenderContext &ctx, CBox *barBox, const float scale, const float a);
   void damageOnButtonHover();
@@ -123,6 +140,27 @@ private:
 
   std::string m_szLastTitle;
   std::string m_topEdgeShape;
+
+  struct TabLabel {
+    std::string title;
+    int width = 0;
+    int fontSize = 0;
+    int fontWeight = 0;
+    SP<Render::ITexture> texture;
+  };
+  std::vector<TabLabel> m_tabLabels;
+  SP<Render::ITexture> m_tabCloseIcon;
+  SP<Render::ITexture> m_tabAddIcon;
+  float m_tabIconScale = 0;
+  int m_hoveredTabControl = 0;
+
+  struct TabDrag {
+    PHLWINDOWREF member;
+    CBox sourceBar;
+    Vector2D grabOffset;
+  };
+  std::optional<TabDrag> m_pendingTabDrag;
+  PHLWINDOWREF m_detachedTab;
 
   bool m_bDraggingThis = false;
   bool m_bTouchEv = false;

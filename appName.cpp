@@ -1,6 +1,7 @@
 #include "appName.hpp"
 
 #include <algorithm>
+#include <gio/gdesktopappinfo.h>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -16,6 +17,7 @@ namespace {
     std::string id, name, wmClass, icon, titlebarIcon;
     bool        hidden    = false;
     bool        noDisplay = false;
+    fs::path    path;
   };
 
   constexpr size_t                             kMaxResolvedCache = 1024;
@@ -118,7 +120,7 @@ namespace {
   }
 
   SEntry readEntry(const fs::path& path) {
-    SEntry        entry{.id = path.stem().string()};
+    SEntry        entry{.id = path.stem().string(), .path = path};
     std::ifstream file(path);
     std::string   line;
     bool          inEntry = false;
@@ -251,6 +253,36 @@ std::string omarchyAppName(const std::string& windowClass) {
     g_resolved.clear();
   g_resolved[windowClass] = name;
   return name;
+}
+
+bool omarchyAppCanLaunch(const std::string& windowClass) {
+  refresh();
+  return entryFor(windowClass) != nullptr;
+}
+
+bool omarchyLaunchWindow(const std::string& windowClass) {
+  refresh();
+  const auto entry = entryFor(windowClass);
+  if (!entry || entry->path.empty())
+    return false;
+
+  auto app = g_desktop_app_info_new_from_filename(entry->path.c_str());
+  if (!app)
+    return false;
+
+  for (auto action = g_desktop_app_info_list_actions(app); action && *action; ++action) {
+    auto name = lower(*action);
+    std::erase_if(name, [](char c) { return c == '-' || c == '_'; });
+    if (name == "newwindow") {
+      g_desktop_app_info_launch_action(app, *action, nullptr);
+      g_object_unref(app);
+      return true;
+    }
+  }
+
+  const bool launched = g_app_info_launch(G_APP_INFO(app), nullptr, nullptr, nullptr);
+  g_object_unref(app);
+  return launched;
 }
 
 std::string omarchyAppIcon(const std::string& windowClass) {
