@@ -43,7 +43,6 @@ public:
 
   virtual uint64_t getDecorationFlags();
 
-  bool m_bButtonsDirty = true;
 
   virtual std::string getDisplayName();
 
