@@ -804,7 +804,6 @@ void COmarchyFloatingHyprBar::handleUpEvent(Event::SCallbackInfo &info) {
 }
 
 void COmarchyFloatingHyprBar::handleMovement() {
-  m_lastMouseDown = {};
   const auto window = m_pWindow.lock();
   if (m_bDraggingThis)
     return;
@@ -816,6 +815,9 @@ void COmarchyFloatingHyprBar::handleMovement() {
                           .count();
     if (held < 75)
       return;
+    // The press time did its job; clear it now that the drag is committed,
+    // so a later press is not mistaken for a double click.
+    m_lastMouseDown = {};
   }
   const auto cursor = g_pInputManager->getMouseCoordsInternal();
   const auto bar = assignedBoxGlobal();
@@ -1884,8 +1886,7 @@ void COmarchyFloatingHyprBar::updateRules() {
 }
 
 void COmarchyFloatingHyprBar::damageOnButtonHover() {
-  if (m_hidden || !g_pOmarchyFloatingGlobalState->config.enabled->value() ||
-      !inputIsValid()) {
+  if (m_hidden || !inputIsValid()) {
     if (m_iButtonHoverState != 0) {
       m_iButtonHoverState = 0;
       damageEntire();
