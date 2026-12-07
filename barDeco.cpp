@@ -906,15 +906,19 @@ void COmarchyFloatingHyprBar::handleMovement() {
     }
   }
   if (!window->isFloating()) {
-    // Best-effort vertical grab compensation for tiled drags: the native drag
-    // maps against the content box (titlebar above it), so shift the window
-    // down by the titlebar height for the drag's reference. Write it to both
-    // the layout target and the live window position so native hotspot capture
-    // sees it. This is the validated compromise; see the limitation note above
-    // for what cannot be improved from here (per-grab bar-relative precision).
+    // Prepared for Hyprland removing the [0,1] grab clamp in DragController:
+    // today the clamp pins a titlebar press to fraction 0, so this shift is
+    // inert; once removed, it makes the unclamped fraction map place the
+    // grabbed point exactly under the cursor. Mirrors the content-box
+    // reference and the 0.8489x float rule; revisit if those change.
     const auto BARH = g_pOmarchyFloatingGlobalState->config.barHeight->value();
-    const auto OFFSET = BARH;
+    const auto GRAB = std::clamp(m_grabOffsetY, 0.0, static_cast<double>(BARH));
     auto box = window->layoutTarget()->position();
+    const double H = box.h;
+    const auto MIN = window->layoutTarget()->minSize();
+    const double NEWH = std::max(std::floor(H * 0.8489),
+                                 MIN ? static_cast<double>(MIN->y) : 0.0);
+    const double OFFSET = NEWH > 0.0 ? (BARH - GRAB) * (H / NEWH - 1.0) : 0.0;
     box.y += OFFSET;
     g_layoutManager->setTargetGeom(box, window->layoutTarget());
     window->layoutTarget()->warpPositionSize();
