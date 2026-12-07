@@ -92,8 +92,11 @@ COmarchyFloatingHyprBar::COmarchyFloatingHyprBar(PHLWINDOW pWindow) : IHyprWindo
 
 COmarchyFloatingHyprBar::~COmarchyFloatingHyprBar() {
   clearTopEdgeCursor();
-  if (g_pOmarchyFloatingGlobalState)
+  if (g_pOmarchyFloatingGlobalState) {
+    if (g_pOmarchyFloatingGlobalState->activeTouchOwner == this)
+      g_pOmarchyFloatingGlobalState->activeTouchOwner = nullptr;
     std::erase(g_pOmarchyFloatingGlobalState->bars, m_self);
+  }
 }
 
 SDecorationPositioningInfo COmarchyFloatingHyprBar::getPositioningInfo() {
@@ -179,8 +182,8 @@ void COmarchyFloatingHyprBar::onMouseButton(Event::SCallbackInfo &info, IPointer
 }
 
 void COmarchyFloatingHyprBar::onTouchDown(Event::SCallbackInfo &info, ITouch::SDownEvent e) {
-  // Don't start another grab if this bar already tracks an active touch/drag.
-  if (m_bTouchEv || m_bDraggingThis)
+  // Don't start another grab while any titlebar already owns an active touch.
+  if (m_bTouchEv || m_bDraggingThis || (g_pOmarchyFloatingGlobalState && g_pOmarchyFloatingGlobalState->activeTouchOwner))
     return;
 
   const auto PWINDOW = m_pWindow.lock();
@@ -275,6 +278,8 @@ void COmarchyFloatingHyprBar::handleDownEvent(Event::SCallbackInfo &info, std::o
     m_touchMonitor = PMONITOR;
     m_touchDownPos = *GLOBAL;
     m_lastTouchPos = *GLOBAL;
+    if (g_pOmarchyFloatingGlobalState)
+      g_pOmarchyFloatingGlobalState->activeTouchOwner = this;
     COORDS = *GLOBAL - assignedBoxGlobal().pos();
   }
 
@@ -304,6 +309,8 @@ void COmarchyFloatingHyprBar::handleDownEvent(Event::SCallbackInfo &info, std::o
     m_bTouchEv = false;
     m_touchId = 0;
     m_touchMonitor.reset();
+    if (g_pOmarchyFloatingGlobalState && g_pOmarchyFloatingGlobalState->activeTouchOwner == this)
+      g_pOmarchyFloatingGlobalState->activeTouchOwner = nullptr;
     return;
   }
 
@@ -451,6 +458,8 @@ void COmarchyFloatingHyprBar::handleUpEvent(Event::SCallbackInfo &info) {
   m_bTouchEv = false;
   m_touchId = 0;
   m_touchMonitor.reset();
+  if (g_pOmarchyFloatingGlobalState && g_pOmarchyFloatingGlobalState->activeTouchOwner == this)
+    g_pOmarchyFloatingGlobalState->activeTouchOwner = nullptr;
   updateTopEdgeCursor();
 }
 

@@ -40,6 +40,9 @@ struct SOmarchyFloatingGlobalState {
   // The bar whose top-edge resize cursor is showing. The cursor override is
   // global, so only the bar that set it clears it.
   COmarchyFloatingHyprBar *topEdgeCursorOwner = nullptr;
+  // Hyprland tracks one shared drag target at a time, so only one bar may own
+  // an active touch grab across all floating windows.
+  COmarchyFloatingHyprBar *activeTouchOwner = nullptr;
 
   struct {
     SP<Config::Values::CColorValue> barColor, textColor, inactiveBarColor, inactiveButtonColor, buttonBorderColor;
