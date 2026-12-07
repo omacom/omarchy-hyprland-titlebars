@@ -95,10 +95,11 @@ private:
   void renderBarButtonsText(Render::CRenderContext &ctx, CBox *barBox, const float scale, const float a);
   void damageOnButtonHover();
 
-  bool inputIsValid();
+  bool inputIsValid(std::optional<Vector2D> pos = std::nullopt);
   void onMouseButton(Event::SCallbackInfo &info, IPointer::SButtonEvent e);
   void onTouchDown(Event::SCallbackInfo &info, ITouch::SDownEvent e);
   void onTouchUp(Event::SCallbackInfo &info, ITouch::SUpEvent e);
+  void onTouchCancel(Event::SCallbackInfo &info, ITouch::SCancelEvent e);
   void onMouseMove(Vector2D coords);
   void onTouchMove(Event::SCallbackInfo &info, ITouch::SMotionEvent e);
 
@@ -108,8 +109,8 @@ private:
   bool startTopEdgeResize(Event::SCallbackInfo &info, PHLWINDOW window, const Vector2D &coords);
   void updateTopEdgeCursor();
   void clearTopEdgeCursor();
-  void handleMovement();
-  void keepTitlebarReachable();
+  void handleMovement(std::optional<Vector2D> pos = std::nullopt);
+  void keepTitlebarReachable(std::optional<Vector2D> pos = std::nullopt);
   bool doButtonPress(Config::INTEGER barPadding, Config::INTEGER barButtonPadding, Config::INTEGER barHeight, Vector2D COORDS, bool BUTTONSRIGHT);
 
   CBox assignedBoxGlobal();
@@ -117,6 +118,7 @@ private:
   CHyprSignalListener m_pMouseButtonCallback;
   CHyprSignalListener m_pTouchDownCallback;
   CHyprSignalListener m_pTouchUpCallback;
+  CHyprSignalListener m_pTouchCancelCallback;
 
   CHyprSignalListener m_pTouchMoveCallback;
   CHyprSignalListener m_pMouseMoveCallback;
@@ -129,6 +131,9 @@ private:
   bool m_bDragPending = false;
   bool m_bCancelledDown = false;
   int m_touchId = 0;
+  PHLMONITORREF m_touchMonitor;
+  Vector2D m_touchDownPos;
+  Vector2D m_lastTouchPos;
 
   // store hover state for buttons as a bitfield
   unsigned int m_iButtonHoverState = 0;
