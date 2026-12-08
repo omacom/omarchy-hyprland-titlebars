@@ -22,6 +22,7 @@
 
 #include "appName.hpp"
 #include "barDeco.hpp"
+#include "shadow.hpp"
 #include "globals.hpp"
 #include <hyprland/src/pointer/cursor/CursorShapeOverrideController.hpp>
 
@@ -214,6 +215,8 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
       makeShared<Config::Values::CBoolValue>("plugin:hyprbars:bar_app_icon", "Whether to show the app's icon in the bar", false);
   state->config.barBlur =
       makeShared<Config::Values::CBoolValue>("plugin:hyprbars:bar_blur", "Whether to enable blur of the bar", false);
+  state->config.barColorFromApp = makeShared<Config::Values::CBoolValue>(
+      "plugin:hyprbars:bar_color_from_app", "Whether to color the bar like the top of the window it sits on", true);
   state->config.barTextFont = makeShared<Config::Values::CStringValue>("plugin:hyprbars:bar_text_font", "Bar's text font", "Sans");
   state->config.barTextAlign =
       makeShared<Config::Values::CStringValue>("plugin:hyprbars:bar_text_align", "Bar's text alignment", "center");
@@ -251,6 +254,7 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
       state->config.barTitleEnabled,
       state->config.barAppIcon,
       state->config.barBlur,
+      state->config.barColorFromApp,
       state->config.barTextFont,
       state->config.barTextAlign,
       state->config.barPartOfWindow,
@@ -285,6 +289,9 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
   g_pOmarchyFloatingGlobalState->listeners.preConfigReload = Event::bus()->m_events.config.preReload.listen([] { onPreConfigReload(); });
   g_pOmarchyFloatingGlobalState->listeners.configReloaded = Event::bus()->m_events.config.reloaded.listen([] { onConfigReloaded(); });
 
+  if (!omarchyHookShadows(handle))
+    HyprlandAPI::addNotification(handle, "[hyprbars] Couldn't keep shadows from under titlebars", CHyprColor{1.0, 0.6, 0.2, 1.0}, 5000);
+
   // add deco to existing windows
   for (auto &w : Desktop::windowState()->windows()) {
     if (!validMapped(w))
@@ -318,6 +325,8 @@ static void exitOmarchyFloating() {
 
   if (g_pHyprRenderer)
     g_pHyprRenderer->context().m_pass.removeAllOfType("COmarchyFloatingBarPassElement");
+
+  omarchyUnhookShadows(OMARCHY_FLOATING_PHANDLE);
 
   Desktop::Rule::windowEffects()->unregisterEffect(g_pOmarchyFloatingGlobalState->barColorRuleIdx);
   Desktop::Rule::windowEffects()->unregisterEffect(g_pOmarchyFloatingGlobalState->titleColorRuleIdx);

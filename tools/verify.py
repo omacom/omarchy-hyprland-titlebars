@@ -15,6 +15,19 @@ import threading
 import time
 
 source = Path(__file__).resolve().parent
+
+# Run in a terminal, turns its background light while it has focus and dark
+# while it does not, as an app that recolors itself for focus does.
+RECOLOR_ON_FOCUS = r"""
+import os, sys, tty
+tty.setraw(0)
+os.write(1, b'\x1b[?1004h\x1b[?25l\x1b]11;#d8e0f0\x1b\\')
+while True:
+  events = os.read(0, 64)
+  if not events: break
+  if b'\x1b[I' in events: os.write(1, b'\x1b]11;#d8e0f0\x1b\\')
+  if b'\x1b[O' in events: os.write(1, b'\x1b]11;#404858\x1b\\')
+"""
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('library', type=Path, help='built titlebars.so to test')
 parser.add_argument('--artifacts', type=Path, default=Path('/tmp/omarchy-hyprland-titlebars-verification'))
@@ -74,7 +87,7 @@ if shift_buttons then shift_buttons:close() end
 if hl.plugin and hl.plugin.hyprbars and not unconfigured then
   hl.config({ plugin = { hyprbars = {
     enabled = true, bar_title_enabled = no_title == nil, bar_app_icon = icons ~= nil, bar_height = 30, bar_color = "rgb(24283b)", bar_color_inactive = "rgb(1a1b26)", col = { text = "rgb(c0caf5)" },
-    button_rounding = shift_buttons and 0 or 4, bar_text_align = "left", bar_text_font = "Sans", bar_text_size = 12, bar_part_of_window = true,
+    button_rounding = shift_buttons and 0 or 4, bar_text_align = "left", bar_text_font = "Sans", bar_text_size = 12, bar_part_of_window = true, bar_color_from_app = false,
     on_double_click = [[hyprctl dispatch 'hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle", window = "address:%WINDOW%" })']],
   } } })
   local follows = io.open("FOLLOWS", "r")
@@ -605,6 +618,60 @@ end
     print('PASS: a press over a covered titlebar goes to the window on top', flush=True)
     stop_client(released)
     wait_for(lambda: len(clients()) == 1, 'Release test window did not unmap')
+
+    # With bar_color_from_app the bar takes the color along the top of the
+    # window's content, and a title that would not read on it turns dark or light.
+    ctl('eval', 'hl.config({ plugin = { hyprbars = { bar_color_from_app = true } } })')
+    light = spawn_client(['foot', '--app-id=omarchy-titlebars-light', '-o', 'colors-dark.background=f5e6c8', '-o', 'colors-light.background=f5e6c8',
+                          'sleep', '30'])
+    lw = wait_for(lambda: next((w for w in clients() if w['class'] == 'omarchy-titlebars-light'), None), 'Light client did not map')
+    time.sleep(1)
+    light_mid = lw['at'][0] + lw['size'][0] // 2
+    content = pixel(light_mid, lw['at'][1] + 2)
+    assert sum(content) > 600, content
+    assert pixel(light_mid, lw['at'][1] - 25) == content, (pixel(light_mid, lw['at'][1] - 25), content)
+    assert any(sum(pixel(lw['at'][0] + x, lw['at'][1] - 15)) < 300 for x in range(7, min(200, lw['size'][0]))), 'the title does not read on a light bar'
+    capture('app-color')
+
+    # An app that recolors itself as it gains and loses focus takes its bar
+    # along at once, with no fade or wait of the bar's own trailing behind.
+    ctl('eval', 'hl.config({ animations = { enabled = true } })')
+    recolor = spawn_client(['foot', '--app-id=omarchy-titlebars-recolor', 'python3', '-c', RECOLOR_ON_FOCUS])
+    rw = wait_for(lambda: next((w for w in clients() if w['class'] == 'omarchy-titlebars-recolor'), None), 'Recoloring client did not map')
+    # Into the far corner of the output, whatever size the nested one came up at,
+    # so the light window does not cover it once focus raises that.
+    output = json.loads(ctl('monitors', '-j'))[0]
+    width, height = output['width'] / output['scale'], output['height'] / output['scale']
+    x, y = int(max(0, width - rw['size'][0] - 8)), int(max(40, height - rw['size'][1] - 8))
+    ctl('dispatch', f'hl.dsp.window.move({{ x = {x}, y = {y}, window = "address:{rw["address"]}" }})')
+    time.sleep(1)
+    rw = next(w for w in clients() if w['address'] == rw['address'])
+    middle = rw['at'][0] + rw['size'][0] // 2
+    bar, top = (middle, rw['at'][1] - 25), (middle, rw['at'][1] + 2)
+    for target, focused in ((lw, False), (rw, True)):
+      ctl('dispatch', f'hl.dsp.focus({{ window = "address:{target["address"]}" }})')
+      time.sleep(.15)
+      assert (sum(pixel(*top)) > 600) == focused, (target['class'], pixel(*top))
+      assert pixel(*bar) == pixel(*top), (target['class'], pixel(*bar), pixel(*top))
+    ctl('eval', 'hl.config({ animations = { enabled = false } })')
+    stop_client(recolor)
+    stop_client(light)
+    wait_for(lambda: len(clients()) == 1, 'App color test windows did not unmap')
+
+    # A mostly see-through light window over the dark backdrop shows a dark
+    # bar, so the theme's light title stays rather than turning dark on it.
+    faint = spawn_client(['foot', '--app-id=omarchy-titlebars-faint', '-o', 'colors-dark.background=f5e6c8', '-o', 'colors-light.background=f5e6c8',
+                          '-o', 'colors-dark.alpha=0.15', '-o', 'colors-light.alpha=0.15', 'sleep', '30'])
+    fw = wait_for(lambda: next((w for w in clients() if w['class'] == 'omarchy-titlebars-faint'), None), 'Faint client did not map')
+    time.sleep(1)
+    faint_mid = fw['at'][0] + fw['size'][0] // 2
+    assert sum(pixel(faint_mid, fw['at'][1] - 25)) < 300, pixel(faint_mid, fw['at'][1] - 25)
+    assert any(sum(pixel(fw['at'][0] + x, fw['at'][1] - 15)) > 450 for x in range(7, min(200, fw['size'][0]))), 'the title does not read on a see-through bar'
+    capture('app-color-faint')
+    stop_client(faint)
+    ctl('eval', 'hl.config({ plugin = { hyprbars = { bar_color_from_app = false } } })')
+    wait_for(lambda: len(clients()) == 1, 'App color test windows did not unmap')
+    print('PASS: bar_color_from_app colors the bar like the window, with a title that reads on it, and follows it through focus', flush=True)
 
     # A workspace-scoped bar must release its reserved space as soon as a
     # window joins tiling, without waiting for a compositor config reload.

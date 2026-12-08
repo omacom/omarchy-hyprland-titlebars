@@ -15,7 +15,7 @@ std::vector<UP<IPassElement>> COmarchyFloatingBarPassElement::draw(Render::CRend
   if (!deco || !monitor)
     return {};
 
-  deco->renderPass(ctx, monitor, data.a);
+  deco->renderPass(ctx, monitor, data.a, data.fadeA);
   return {};
 }
 
@@ -27,16 +27,12 @@ bool COmarchyFloatingBarPassElement::needsLiveBlur(Render::CRenderContext &ctx) 
   if (!deco || !ctx.m_data.pMonitor.lock())
     return false;
 
-  static auto PENABLEBLURGLOBAL = CConfigValue<Config::BOOL>("decoration:blur:enabled");
-
   // The color the bar draws in (focus, forced color and its animation), so
   // this agrees with renderPass on whether the bar blurs.
   CHyprColor color = deco->m_cRealBarColor ? deco->m_cRealBarColor->value()
                                            : deco->m_bForcedBarColor.value_or(CHyprColor{static_cast<uint64_t>(g_pOmarchyFloatingGlobalState->config.barColor->value())});
   color.a *= data.a;
-  const bool SHOULDBLUR = g_pOmarchyFloatingGlobalState->config.barBlur->value() && *PENABLEBLURGLOBAL && color.a < 1.F;
-
-  return SHOULDBLUR;
+  return deco->shouldBlur(color);
 }
 
 std::optional<CBox> COmarchyFloatingBarPassElement::boundingBox(Render::CRenderContext &ctx) {
