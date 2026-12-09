@@ -22,10 +22,14 @@ These are in addition to the upstream `plugin.hyprbars` titlebar settings.
 
 | Option | Default | Behavior |
 | --- | --- | --- |
-| `enabled` | false | Upstream defaults to true. Off here, so a plugin left loaded after the config stops configuring it draws nothing. |
+| `enabled` | false | Legacy name for `floating_enabled` (the original floating-only switch). Upstream defaults to true; off here, so a plugin left loaded after the config stops configuring it draws nothing. Kept for backward compatibility: if only `enabled` is set, floating windows follow it; an explicit `floating_enabled` overrides it. |
+| `floating_enabled` | empty | Show titlebars on floating windows. |
+| `tiled_enabled` | empty | Show titlebars on tiled windows. |
 | `bar_app_icon` | false | Shows the app's icon in the titlebar, with the title or on its own when `bar_title_enabled` is false. Unclaimed `org.omarchy.*` windows fall back to the `omarchy` icon; windows without an icon stay blank. |
 | `bar_color_inactive` | transparent | Inactive titlebar color; transparent falls back to `bar_color`. |
-| `workspace_tag` | empty | When set, titlebars apply only to floating windows with this tag. Removing the tag or tiling the window immediately releases titlebar space. |
+| `workspace_tag` | empty | When set, titlebars apply only to windows carrying this tag, whatever their layout. Removing the tag releases the reserved titlebar space at once; tiling alone does not. |
+| `show_mode` | empty | When to draw bars. `"active"` shows them on the focused window only; `"hover"` shows them only while the pointer is over the window; empty shows them always. Touch has no hover so `"hover"` falls back to `"active"` while the last input is a touch gesture. |
+| `show_mode_cursor_proximity` | empty | Setting an integer value makes `"active"`/`"hover"` gate on the pointer being over the window: `"active"` shows only when the pointer is over the focused window (near its top within this many pixels), `0` removes the distance restriction but keeps the pointer-over test. Left empty, `"active"` ignores the pointer entirely (focused-only) and `"hover"` still uses the pointer-over test. |
 
 ## Following a window's own decorations
 
@@ -115,6 +119,6 @@ To release, make a GitHub release tagged `vX.Y.Z` with notes on what changed. om
 python3 tools/verify.py build/titlebars.so
 ```
 
-The verifier needs a running Hyprland session with exactly one Hyprland instance, plus `foot`, `grim`, `wayland-scanner`, `wayland-protocols`, `pkg-config`, and a C compiler. It starts a disposable nested Hyprland with its own runtime directory and never loads the candidate library into the parent compositor. It checks repeated load/reload/unload, interleaved with the Windows XP fork when `/usr/lib/omarchy-windows-xp/hyprbars.so` is installed, and that a loaded plugin the config no longer configures reserves no titlebar space. It then exercises real pointer titlebar dragging to the screen edges without snapping or losing the titlebar off the top, double-click maximize, and restoring a maximized window by dragging its titlebar. A two-window regression check deliberately delays button and double-click commands and changes focus before they run, to verify that actions keep the clicked window as their target. A final check confirms that `workspace_tag`-scoped titlebars release their space immediately when a window is tiled or untagged.
+The verifier needs a running Hyprland session with exactly one Hyprland instance, plus `foot`, `grim`, `wayland-scanner`, `wayland-protocols`, `pkg-config`, and a C compiler. It starts a disposable nested Hyprland with its own runtime directory and never loads the candidate library into the parent compositor. It checks repeated load/reload/unload, interleaved with the Windows XP fork when `/usr/lib/omarchy-windows-xp/hyprbars.so` is installed, and that a loaded plugin the config no longer configures reserves no titlebar space. It then exercises real pointer titlebar dragging to the screen edges without snapping or losing the titlebar off the top, double-click maximize, and restoring a maximized window by dragging its titlebar. A two-window regression check deliberately delays button and double-click commands and changes focus before they run, to verify that actions keep the clicked window as their target. A final check confirms that `workspace_tag`-scoped titlebars follow the tag alone: a tagged window keeps its bar even when tiled, and removing the tag releases the reserved space immediately.
 
 Screenshots and logs go to `/tmp/omarchy-hyprland-titlebars-verification` by default; pass `--artifacts DIR` to change it.

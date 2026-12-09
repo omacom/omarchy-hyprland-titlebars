@@ -1,5 +1,7 @@
 #include "barDeco.hpp"
 
+#include <ctime>
+#include <fstream>
 #include <hyprland/src/Compositor.hpp>
 #include <hyprland/src/desktop/state/FocusState.hpp>
 #include <hyprland/src/desktop/state/WindowState.hpp>
@@ -13,6 +15,7 @@
 #include <hyprland/src/managers/input/InputManager.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/config/ConfigManager.hpp>
+#include <hyprland/src/config/ConfigValue.hpp>
 #include <hyprland/src/config/shared/animation/AnimationTree.hpp>
 #include <hyprland/src/config/shared/parserUtils/ParserUtils.hpp>
 #include <hyprland/src/config/supplementary/executor/Executor.hpp>
@@ -21,8 +24,11 @@
 #include <hyprland/src/protocols/LayerShell.hpp>
 #include <hyprland/src/event/EventBus.hpp>
 #include <hyprland/src/layout/LayoutManager.hpp>
+#include <hyprland/src/layout/algorithm/Algorithm.hpp>
+#include <hyprland/src/layout/space/Space.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
+#include <hyprland/src/workspace/HLWorkspace.hpp>
 
 #include "globals.hpp"
 #include "BarPassElement.hpp"
@@ -34,11 +40,61 @@
 
 #include <algorithm>
 #include <climits>
+#include <vector>
+
+// The shared hit-test is recomputed at most once per frame (see
+// omarchyOnMouseMoveGlobal); input can arrive far faster than the compositor
+// renders. The cheap per-bar evaluation runs on every event, never throttled.
+static constexpr std::chrono::milliseconds POINTER_EVAL_INTERVAL{16};
+// Dead zone around the cursor-proximity threshold: once shown, a bar stays up
+// until the pointer clearly leaves, so jitter at the threshold cannot flap it
+// (each show/hide flip repositions the decoration and schedules a recalc).
+static constexpr double PROXIMITY_HYSTERESIS = 8.0;
+// Stamp of the last shared hit-test computation.
+static Time::steady_tp s_lastHitTestEval{};
+// One CViewHitTester result shared by every bar while a single mouse-move
+// event is being dispatched (see omarchyOnMouseMoveGlobal): an event with N
+// open windows runs one hit-test instead of N. It is valid only during that
+// dispatch — press-time and frame-time lookups recompute, so a window that
+// closed, moved, or changed stacking without pointer motion never serves a
+// stale target.
+static struct {
+  std::optional<Vector2D> at;
+  PHLWINDOW top;
+} s_sharedHitTest;
+static bool s_processingMotion = false;
 
 using namespace Render::GL;
 
 static CHyprColor configColor(Config::INTEGER color) { return CHyprColor{static_cast<uint64_t>(color)}; }
+// Visibility limiter (plugin:hyprbars:show_mode): empty/unset means always;
+// only "active"/"hover" restrict when a bar is drawn.
+static eHyprBarMode parseShowMode(const std::string &s) {
+  if (s == "active")
+    return eHyprBarMode::ACTIVE;
+  if (s == "hover")
+    return eHyprBarMode::HOVER;
+  return eHyprBarMode::ALWAYS;
+}
 
+// True when show_mode_cursor_proximity is explicitly configured. While it is
+// left unset, "active" mode simply follows focus and needs no pointer
+// tracking; once set (including an explicit 0) both modes gate on the pointer
+// being over the window.
+static bool proximityConfigured() {
+  return CConfigValue<Config::INTEGER>(
+             "plugin:hyprbars:show_mode_cursor_proximity")
+      .setByUser();
+}
+
+// The pointer position only needs tracking when a visibility mode can hide a
+// bar, or button icons appear on hover; otherwise mouse motion does no scan.
+static bool pointerTrackingNeeded() {
+  const auto &mode = g_pOmarchyFloatingGlobalState->config.showMode->value();
+  if (mode == "hover")
+    return true;
+  return mode == "active" && proximityConfigured();
+}
 static std::string windowCommand(std::string command, const PHLWINDOW &window) {
   // Resolve the decoration owner synchronously. An asynchronously spawned
   // command must not choose its target from whatever happens to be focused.
@@ -51,6 +107,46 @@ static std::string windowCommand(std::string command, const PHLWINDOW &window) {
   }
   return command;
 }
+
+void omarchyOnMouseMoveGlobal() {
+  const auto &G = *g_pOmarchyFloatingGlobalState;
+  if (G.bars.empty())
+    return;
+
+  const auto MOUSE = g_pInputManager->getMouseCoordsInternal();
+
+  // Every event evaluates the cheap per-bar state so a show/hide decision
+  // crossing a threshold is never dropped (e.g. pointer exits proximity and
+  // stops). Only the one shared hit-test is rate-limited to ~frame rate.
+  const auto NOW = Time::steadyNow();
+  bool dragging = false;
+  for (auto &b : G.bars) {
+    if (const auto bar = b.lock(); bar && bar->isDragging()) {
+      dragging = true;
+      break;
+    }
+  }
+  if (dragging)
+    s_sharedHitTest.at.reset();
+  else if (pointerTrackingNeeded() &&
+           NOW - s_lastHitTestEval >= POINTER_EVAL_INTERVAL) {
+    s_lastHitTestEval = NOW;
+    Desktop::CViewHitTester hitTester{*Desktop::viewState()};
+    s_sharedHitTest.at = MOUSE;
+    s_sharedHitTest.top = hitTester.windowAt(
+        MOUSE, Desktop::View::RESERVED_EXTENTS | Desktop::View::INPUT_EXTENTS |
+                   Desktop::View::ALLOW_FLOATING);
+  } else if (!pointerTrackingNeeded())
+    s_sharedHitTest.at.reset();
+
+  s_processingMotion = true;
+  for (auto &b : G.bars) {
+    if (const auto bar = b.lock())
+      bar->onMouseMove(MOUSE);
+  }
+  s_processingMotion = false;
+}
+
 
 COmarchyFloatingHyprBar::COmarchyFloatingHyprBar(PHLWINDOW pWindow) : IHyprWindowDecoration(pWindow) {
   m_pWindow = pWindow;
@@ -66,30 +162,347 @@ COmarchyFloatingHyprBar::COmarchyFloatingHyprBar(PHLWINDOW pWindow) : IHyprWindo
 
   // move events
   m_pTouchMoveCallback = Event::bus()->m_events.input.touch.motion.listen([&](ITouch::SMotionEvent e, Event::SCallbackInfo &info) { onTouchMove(info, e); });
-  m_pMouseMoveCallback = Event::bus()->m_events.input.mouse.move.listen([&](Vector2D c, Event::SCallbackInfo &info) { onMouseMove(c); });
+  m_pFocusCallback = Event::bus()->m_events.window.active.listen(
+      [&](PHLWINDOW w, Desktop::eFocusReason) { updateFocus(w); });
+
+  m_focused = Desktop::focusState()->window() == pWindow;
 
   Animation::mgr()->createAnimation(configColor(g_pOmarchyFloatingGlobalState->config.barColor->value()), m_cRealBarColor,
                                     Config::animationTree()->getAnimationPropertyConfig("border"), pWindow, AVARDAMAGE_NONE);
   m_cRealBarColor->setUpdateCallback([&](auto) { damageEntire(); });
 }
 
+void COmarchyFloatingHyprBar::restoreDragSettings() {
+  if (m_bDragCenterOverridden) {
+    static const auto DCENTER =
+        CConfigValue<Config::BOOL>("binds:drag_center_window");
+    if (DCENTER.good())
+      *DCENTER.ptr() = m_prevDragCenter;
+    m_bDragCenterOverridden = false;
+  }
+}
 COmarchyFloatingHyprBar::~COmarchyFloatingHyprBar() {
+  restoreDragSettings();
   clearTopEdgeCursor();
   if (g_pOmarchyFloatingGlobalState)
     std::erase(g_pOmarchyFloatingGlobalState->bars, m_self);
 }
 
+eHyprBarMode COmarchyFloatingHyprBar::combinedMode() const {
+  const auto PWINDOW = m_pWindow.lock();
+  if (!PWINDOW)
+    return eHyprBarMode::NEVER;
+
+  // A native tiled titlebar drag temporarily floats the window. The bar must
+  // keep following the window's type at press time until the drag ends, so a
+  // floating-disabled + tiled-enabled config doesn't hide the bar mid-drag.
+  const bool dragging = m_bDragPending || m_bDraggingThis;
+  const bool floating = dragging && m_dragStartFloating.has_value()
+                            ? *m_dragStartFloating
+                            : PWINDOW->isFloating();
+
+  // Per-window-type enablement. A window is either floating or tiled, so its
+  // type selects exactly one of the two keys below.
+  // `enabled` is the legacy option: historically it was the only switch and
+  // meant "bars on floating windows". It is kept as the old spelling for
+  // `floating_enabled`. Floating visibility therefore resolves to the newer
+  // `floating_enabled` when it is set, otherwise to legacy `enabled`. Tiled
+  // windows are controlled solely by `tiled_enabled` (default off) and are
+  // independent of `enabled`.
+  if (floating) {
+    CConfigValue<Config::BOOL> floatingOpt("plugin:hyprbars:floating_enabled");
+    const bool show =
+        floatingOpt.good() && floatingOpt.setByUser()
+            ? *floatingOpt
+            : g_pOmarchyFloatingGlobalState->config.enabled->value();
+    if (!show)
+      return eHyprBarMode::NEVER;
+    return parseShowMode(
+        g_pOmarchyFloatingGlobalState->config.showMode->value());
+  }
+
+  CConfigValue<Config::BOOL> tiledOpt("plugin:hyprbars:tiled_enabled");
+  if (tiledOpt.good() && tiledOpt.setByUser() && *tiledOpt)
+    return parseShowMode(
+        g_pOmarchyFloatingGlobalState->config.showMode->value());
+
+  return eHyprBarMode::NEVER;
+}
+
+bool COmarchyFloatingHyprBar::isEffectivelyShown() const {
+  if (m_hidden)
+    return false;
+  switch (combinedMode()) {
+  case eHyprBarMode::NEVER:
+    return false;
+  case eHyprBarMode::ACTIVE:
+    // Without an explicit proximity limit, active shows on the focused
+    // window only, with no pointer tracking.
+    if (!proximityConfigured())
+      return m_focused;
+    {
+      // Same proximity gate as withinProximity(), plus a small hysteresis so
+      // jitter at the threshold cannot flap the bar once shown.
+      const double PROX =
+          g_pOmarchyFloatingGlobalState->config.showModeCursorProximity->value();
+      if (PROX <= 0)
+        return m_focused && isPointerOver();
+      return m_focused && isPointerOver() &&
+             (isPointerOverBar() ||
+              proximityDistance() <=
+                  PROX + (m_bLastEnabledState ? PROXIMITY_HYSTERESIS : 0.0));
+    }
+  case eHyprBarMode::ALWAYS:
+    return true;
+  case eHyprBarMode::HOVER:
+    // Touch has no hover: while a touch gesture was the last input, fall
+    // back to active mode.
+    if (g_pOmarchyFloatingGlobalState->lastInputTouch)
+      return proximityConfigured() ? (m_focused && withinProximity())
+                                   : m_focused;
+    {
+      // Dragging keeps the bar up wherever the window goes; pointer-anchored
+      // hiding would fire while the window moves under the cursor.
+      if (m_bDraggingThis || m_bDragPending)
+        return true;
+      const double PROX = g_pOmarchyFloatingGlobalState->config
+                              .showModeCursorProximity->value();
+      if (PROX <= 0)
+        return isPointerOver();
+      // Show/hide transition on one quantity: d = distance from the cursor
+      // to the window's top. The pointer must be over the window or bar
+      // first (hovering in the empty space above must not show).
+      if (!isPointerOver()) {
+        return false;
+      }
+      const double LIMIT =
+          PROX + (m_bLastEnabledState ? PROXIMITY_HYSTERESIS : 0.0);
+      return isPointerOverBar() || proximityDistance() <= LIMIT;
+    }
+  }
+  return false;
+}
+
+double COmarchyFloatingHyprBar::proximityDistance() const {
+  const auto WIN = m_pWindow.lock();
+  if (!validMapped(WIN))
+    return std::numeric_limits<double>::max();
+  const auto PWORKSPACE = WIN->m_workspace;
+  const auto WORKSPACEOFFSET =
+      PWORKSPACE && !(WIN->m_state & Desktop::View::WINDOW_STATE_PINNED)
+          ? PWORKSPACE->m_renderOffset->value()
+          : Vector2D();
+  const auto reserved = WIN->getFullWindowReservedArea();
+  // Floating windows do not move for their own bar; tiled windows subtract
+  // their top reservation so the reference is stable across show/hide.
+  const double reservedTop = WIN->isFloating() ? 0.0 : reserved.topLeft.y;
+  return std::abs(g_pInputManager->getMouseCoordsInternal().y -
+                  (WIN->position(Desktop::View::IGeometric::GEOMETRIC_GOAL).y +
+                   WIN->presentation().floatingOffset().y + WORKSPACEOFFSET.y -
+                   reservedTop));
+}
+
+bool COmarchyFloatingHyprBar::withinProximity() const {
+  const auto PROX =
+      g_pOmarchyFloatingGlobalState->config.showModeCursorProximity->value();
+  // Unset (0) keeps the current behavior: no distance restriction.
+  if (PROX <= 0)
+    return true;
+  return proximityDistance() <= static_cast<double>(PROX);
+}
+
+void COmarchyFloatingHyprBar::applyShownStateChange() {
+  const auto ENABLED = isEffectivelyShown();
+  if (ENABLED == m_bLastEnabledState)
+    return;
+  m_bLastEnabledState = ENABLED;
+  applyShownGeometry();
+}
+
+void COmarchyFloatingHyprBar::applyShownGeometry() {
+  if (const auto PWINDOW = m_pWindow.lock(); PWINDOW) {
+    if (const auto monitor = PWINDOW->m_monitor.lock())
+      monitor->m_scheduledRecalc = true;
+    // A monitor recalc does not re-position a fullscreened window when other
+    // windows share the layout; mirror how Hyprland refreshes a window after
+    // a decoration layout change (forceRecalcFor + target recalc) so it
+    // reclaims (or yields) the bar's reserved strip on hide/show.
+    if (Fullscreen::controller()->isFullscreen(PWINDOW)) {
+      g_pDecorationPositioner->forceRecalcFor(PWINDOW);
+      PWINDOW->layoutTarget()->recalc();
+    }
+  }
+  g_pDecorationPositioner->repositionDeco(this);
+  damageEntire();
+}
+
+void COmarchyFloatingHyprBar::refreshShownState() {
+  // Input-kind flips (touch -> mouse or back) change what a hover-mode bar
+  // draws; re-evaluate without waiting for a motion or focus event.
+  applyShownStateChange();
+}
+
+void COmarchyFloatingHyprBar::updateFocus(PHLWINDOW activeWindow) {
+  const auto focused = m_pWindow.lock() == activeWindow;
+  if (focused == m_focused)
+    return;
+  m_focused = focused;
+  applyShownStateChange();
+}
+
+void COmarchyFloatingHyprBar::updateHover() {
+  // A drag keeps the bar up under the pointer, wherever the window goes.
+  if (m_bDraggingThis || m_bDragPending)
+    return;
+  // Modes that gate on the pointer (active/hover) re-evaluate on motion;
+  // always-visible bars never need to.
+  if (combinedMode() == eHyprBarMode::ALWAYS)
+    return;
+  applyShownStateChange();
+}
+
+CBox COmarchyFloatingHyprBar::barBand() const {
+  const auto WIN = m_pWindow.lock();
+  CBox band;
+  if (!validMapped(WIN))
+    return band;
+
+  const auto PWORKSPACE = WIN->m_workspace;
+  const auto WORKSPACEOFFSET =
+      PWORKSPACE && !(WIN->m_state & Desktop::View::WINDOW_STATE_PINNED)
+          ? PWORKSPACE->m_renderOffset->value()
+          : Vector2D();
+
+  const auto HEIGHT = g_pOmarchyFloatingGlobalState->config.barHeight->value();
+  const auto BORDER = WIN->presentation().borderSize();
+
+  // The band above the window's content box where the positioner puts the bar.
+  band = CBox(WIN->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x +
+                  WIN->presentation().floatingOffset().x,
+              WIN->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y +
+                  WIN->presentation().floatingOffset().y - HEIGHT - BORDER,
+              WIN->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x,
+              HEIGHT + BORDER);
+  band.translate(WORKSPACEOFFSET);
+
+  // On floating windows the real placement can differ (floating offset, border
+  // precedence, rounding); include the live assigned box when there is one.
+  const auto BARASSIGNED = assignedBoxGlobal();
+  if (BARASSIGNED.w > 0 && BARASSIGNED.h > 0) {
+    const double right =
+        std::max(band.x + band.w, BARASSIGNED.x + BARASSIGNED.w);
+    const double bottom =
+        std::max(band.y + band.h, BARASSIGNED.y + BARASSIGNED.h);
+    band.x = std::min(band.x, BARASSIGNED.x);
+    band.y = std::min(band.y, BARASSIGNED.y);
+    band.w = right - band.x;
+    band.h = bottom - band.y;
+  }
+  return band;
+}
+
+CBox COmarchyFloatingHyprBar::hoverRegion() const {
+  const auto WIN = m_pWindow.lock();
+  CBox region;
+  if (!validMapped(WIN))
+    return region;
+
+  const auto PWORKSPACE = WIN->m_workspace;
+  const auto WORKSPACEOFFSET =
+      PWORKSPACE && !(WIN->m_state & Desktop::View::WINDOW_STATE_PINNED)
+          ? PWORKSPACE->m_renderOffset->value()
+          : Vector2D();
+
+  region = CBox(WIN->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x +
+                    WIN->presentation().floatingOffset().x,
+                WIN->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y +
+                    WIN->presentation().floatingOffset().y,
+                WIN->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x,
+                WIN->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y);
+  region.translate(WORKSPACEOFFSET);
+
+  const auto BAND = barBand();
+  const double right = std::max(region.x + region.w, BAND.x + BAND.w);
+  const double bottom = std::max(region.y + region.h, BAND.y + BAND.h);
+  region.x = std::min(region.x, BAND.x);
+  region.y = std::min(region.y, BAND.y);
+  region.w = right - region.x;
+  region.h = bottom - region.y;
+  return region;
+}
+
+bool COmarchyFloatingHyprBar::isPointerOver() const {
+  const auto MOUSE = g_pInputManager->getMouseCoordsInternal();
+  if (!hoverRegion().containsPoint(MOUSE))
+    return false;
+
+  // Only the window's actual rectangle (and its drawn bar) count; the
+  // reserved band above the window must not, or the bar pre-shows before the
+  // pointer reaches the window (which also feeds flicker).
+  const auto WIN = m_pWindow.lock();
+  CBox winBox;
+  if (WIN) {
+    winBox = {WIN->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x +
+                  WIN->presentation().floatingOffset().x,
+              WIN->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y +
+                  WIN->presentation().floatingOffset().y,
+              WIN->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).x,
+              WIN->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT).y};
+    // Match hoverRegion(): slide with the workspace during workspace
+    // transitions. Pinned windows stay fixed.
+    const auto PWORKSPACE = WIN->m_workspace;
+    const auto WORKSPACEOFFSET =
+        PWORKSPACE && !(WIN->m_state & Desktop::View::WINDOW_STATE_PINNED)
+            ? PWORKSPACE->m_renderOffset->value()
+            : Vector2D();
+    winBox.translate(WORKSPACEOFFSET);
+  }
+  const bool insideWindow = winBox.containsPoint(MOUSE);
+  const bool onDrawnBar = assignedBoxGlobal().containsPoint(MOUSE);
+
+  // Overlapping floating windows: only the topmost window under the pointer
+  // counts; a covered window must not hover-show its bar.
+  // Reuse the single hit-test computed for this pointer position by
+  // omarchyOnMouseMoveGlobal(); fall back to computing (and caching) it here
+  // for calls from elsewhere (presses, draws).
+  PHLWINDOW TOP;
+  if (s_processingMotion && s_sharedHitTest.at == MOUSE)
+    TOP = s_sharedHitTest.top;
+  else {
+    Desktop::CViewHitTester hitTester{*Desktop::viewState()};
+    TOP = hitTester.windowAt(MOUSE, Desktop::View::RESERVED_EXTENTS |
+                                       Desktop::View::INPUT_EXTENTS |
+                                       Desktop::View::ALLOW_FLOATING);
+    s_sharedHitTest.at = MOUSE;
+    s_sharedHitTest.top = TOP;
+  }
+  if (TOP == m_pWindow)
+    return insideWindow || onDrawnBar;
+  if (TOP)
+    return false;
+  return insideWindow || onDrawnBar;
+}
+
+bool COmarchyFloatingHyprBar::isPointerOverBar() const {
+  const auto MOUSE = g_pInputManager->getMouseCoordsInternal();
+  // Only the live drawn bar counts (the assigned box, which is what is
+  // rendered). No geometric overreach: proximity remains the strict gate for
+  // approaching from outside, while hovering the bar itself keeps it shown.
+  const auto BAR = assignedBoxGlobal();
+  return BAR.w > 0 && BAR.h > 0 && BAR.containsPoint(MOUSE);
+}
+
 SDecorationPositioningInfo COmarchyFloatingHyprBar::getPositioningInfo() {
   const auto HEIGHT = std::max<Config::INTEGER>(0, g_pOmarchyFloatingGlobalState->config.barHeight->value());
-  const auto ENABLED = g_pOmarchyFloatingGlobalState->config.enabled->value();
+  const auto SHOWN = isEffectivelyShown();
   const auto PRECEDENCE = g_pOmarchyFloatingGlobalState->config.barPrecedenceOverBorder->value();
 
   SDecorationPositioningInfo info;
-  info.policy = m_hidden ? DECORATION_POSITION_ABSOLUTE : DECORATION_POSITION_STICKY;
+  info.policy = SHOWN ? DECORATION_POSITION_STICKY : DECORATION_POSITION_ABSOLUTE;
   info.edges = DECORATION_EDGE_TOP;
   info.priority = PRECEDENCE ? 10005 : 5000;
   info.reserved = true;
-  info.desiredExtents = {{0, m_hidden || !ENABLED ? 0 : HEIGHT}, {0, 0}};
+  info.desiredExtents = {{0, SHOWN ? HEIGHT : 0}, {0, 0}};
   return info;
 }
 
@@ -104,7 +517,7 @@ std::string COmarchyFloatingHyprBar::getDisplayName() { return "Hyprbar"; }
 
 bool COmarchyFloatingHyprBar::inputIsValid() {
   const auto PWINDOW = m_pWindow.lock();
-  if (m_hidden || !validMapped(PWINDOW) || !g_pOmarchyFloatingGlobalState->config.enabled->value())
+  if (!validMapped(PWINDOW) || !isEffectivelyShown())
     return false;
 
   if (g_pSeatManager->m_seatGrab && (!PWINDOW->wlSurface() || !g_pSeatManager->m_seatGrab->accepts(PWINDOW->wlSurface()->resource())))
@@ -118,7 +531,16 @@ bool COmarchyFloatingHyprBar::inputIsValid() {
 
   Desktop::CViewHitTester hitTester{*Desktop::viewState()};
 
-  const auto WINDOWATCURSOR = hitTester.windowAt(MOUSE, Desktop::View::RESERVED_EXTENTS | Desktop::View::INPUT_EXTENTS | Desktop::View::ALLOW_FLOATING);
+  // Same shared hit-test as isPointerOver(); the layer checks below still use
+  // this event's own tester.
+  PHLWINDOW WINDOWATCURSOR;
+  if (s_processingMotion && s_sharedHitTest.at == MOUSE)
+    WINDOWATCURSOR = s_sharedHitTest.top;
+  else {
+    WINDOWATCURSOR = hitTester.windowAt(MOUSE, Desktop::View::RESERVED_EXTENTS | Desktop::View::INPUT_EXTENTS | Desktop::View::ALLOW_FLOATING);
+    s_sharedHitTest.at = MOUSE;
+    s_sharedHitTest.top = WINDOWATCURSOR;
+  }
 
   auto focusState = Desktop::focusState();
   auto window = focusState->window();
@@ -180,16 +602,27 @@ void COmarchyFloatingHyprBar::onTouchUp(Event::SCallbackInfo &info, ITouch::SUpE
 }
 
 void COmarchyFloatingHyprBar::onMouseMove(Vector2D coords) {
-  // Hovered buttons are highlighted, so redraw when the pointer moves between
-  // them, also with hardware cursors.
-  damageOnButtonHover();
-  updateTopEdgeCursor();
+  // A press that may turn into a drag must track the pointer at full event
+  // rate, wherever it is. Everything else only cares about the pointer being
+  // near this window or its bar.
+  if (m_bDragPending && !m_bTouchEv && validMapped(m_pWindow) && m_touchId == 0) {
+    handleMovement();
+    return;
+  }
 
-  if (!m_bDragPending || m_bTouchEv || !validMapped(m_pWindow) || m_touchId != 0)
+  // An active drag pins the bar's visibility and cursor under the pointer; no
+  // other state depends on the pointer position.
+  if (m_bDraggingThis)
     return;
 
-  m_bDragPending = false;
-  handleMovement();
+  // Visibility must be re-evaluated even when the pointer leaves the window
+  // (e.g. into a top panel/layer above it): hiding there is what releases the
+  // reserved strip. The per-bar work below is gated to the drawn bar or is a
+  // cheap rect check, so no region short-cut is needed.
+  damageOnButtonHover();
+  if (pointerTrackingNeeded())
+    updateHover();
+  updateTopEdgeCursor();
 }
 
 void COmarchyFloatingHyprBar::onTouchMove(Event::SCallbackInfo &info, ITouch::SMotionEvent e) {
@@ -253,6 +686,7 @@ void COmarchyFloatingHyprBar::handleDownEvent(Event::SCallbackInfo &info, std::o
 
     m_bDraggingThis = false;
     m_bDragPending = false;
+    m_dragStartFloating.reset();
     m_bTouchEv = false;
     return;
   }
@@ -274,9 +708,12 @@ void COmarchyFloatingHyprBar::handleDownEvent(Event::SCallbackInfo &info, std::o
     Config::Supplementary::executor()->spawn(windowCommand(ON_DOUBLE_CLICK, PWINDOW));
     m_lastMouseDown = {};
     m_bDragPending = false;
+    m_dragStartFloating.reset();
   } else {
     m_lastMouseDown = Time::steadyNow();
     m_bDragPending = true;
+    m_grabOffsetY = COORDS.y;
+    m_dragStartFloating = PWINDOW->isFloating();
   }
 }
 
@@ -322,7 +759,7 @@ void COmarchyFloatingHyprBar::updateTopEdgeCursor() {
 
   const auto window = m_pWindow.lock();
   auto shape = topEdgeShapeAt(window, cursorRelativeToBar());
-  if (!shape.empty() && (!g_pOmarchyFloatingGlobalState->config.enabled->value() || !inputIsValid()))
+  if (!shape.empty() && (!isEffectivelyShown() || !inputIsValid()))
     shape.clear();
 
   if (shape.empty()) {
@@ -373,6 +810,7 @@ bool COmarchyFloatingHyprBar::startTopEdgeResize(Event::SCallbackInfo &info, PHL
   m_bCancelledDown = true;
   m_bDraggingThis = true;
   m_bDragPending = false;
+  m_dragStartFloating.reset();
   return true;
 }
 
@@ -398,31 +836,139 @@ void COmarchyFloatingHyprBar::handleUpEvent(Event::SCallbackInfo &info) {
     LOG(Log::DEBUG, "[hyprbars] Dragging ended on {:x}", (uintptr_t)m_pWindow.lock().get());
   }
 
+  restoreDragSettings();
   m_bDragPending = false;
+  m_dragStartFloating.reset();
   m_bTouchEv = false;
   m_touchId = 0;
   updateTopEdgeCursor();
 }
 
 void COmarchyFloatingHyprBar::handleMovement() {
-  m_lastMouseDown = {};
   const auto window = m_pWindow.lock();
+  if (m_bDraggingThis)
+    return;
+  if (!m_bTouchEv) {
+    // A plain click never picks the window up: a drag only starts once the
+    // press has been held long enough (clicks release far sooner).
+    const auto held = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          Time::steadyNow() - m_lastMouseDown)
+                          .count();
+    if (held < 75)
+      return;
+    // The press time did its job; clear it now that the drag is committed,
+    // so a later press is not mistaken for a double click.
+    m_lastMouseDown = {};
+  }
   const auto cursor = g_pInputManager->getMouseCoordsInternal();
   const auto bar = assignedBoxGlobal();
   const auto anchor = std::clamp((cursor.x - bar.x) / std::max(1.0, bar.w), 0.0, 1.0);
   const auto offset = std::clamp(cursor.y - bar.y, 0.0, std::max(0.0, bar.h));
   const bool maximized = Fullscreen::controller()->isFullscreen(window, Fullscreen::FSMODE_MAXIMIZED);
-  if (maximized)
-    Fullscreen::controller()->setFullscreenMode(window, Fullscreen::FSMODE_NONE);
-
+  // Maximized titlebar drags: the window was fullscreened, so the drag's
+  // first job is to restore it while keeping the grab point under the cursor.
+  // Two different strategies apply, and they must stay separate:
+  //
+  // - Floating windows keep their geometry when un-fullscreened, so we
+  //   restore and place them ourselves with the grab point preserved.
+  //   This is the established, working behavior: do not change it.
+  // - Tiled windows are re-placed by their tile layout immediately after an
+  //   un-fullscreen, so any manual placement is wiped out before the drag can
+  //   use it — and converting the window to floating would permanently break
+  //   its native lifecycle (float on drag, re-tile on drop). For tiled
+  //   windows we therefore touch nothing but centering, and let Hyprland's
+  //   own drag controller perform the un-fullscreen and hotspot remap.
   if (maximized) {
+    if (!window->isFloating()) {
+      // Tiled windows: NEVER float them here (floatWindow /
+      // changeFloatingMode), and NEVER place them manually.
+      //
+      // - A manual placement cannot survive: the tile layout re-places the
+      //   window immediately after the un-fullscreen, before the drag can
+      //   use it. Restoring the grab point for tiled windows is left to
+      //   Hyprland's own drag controller, which un-fullscreens the window
+      //   and remaps the hotspot onto the restored geometry.
+      // - Forcing the floating state breaks the native tiled drag lifecycle:
+      //   the drag is supposed to float the window transiently and re-tile it
+      //   on drop; pre-floating it makes the drop leave it floating for good.
+      // All that is needed here is to disable centering for the duration of
+      // this tiled drag, so the native remap keeps the grabbed point instead
+      // of re-centering the window.
+      if (!m_bDragCenterOverridden) {
+        static const auto DCENTER =
+            CConfigValue<Config::BOOL>("binds:drag_center_window");
+        if (DCENTER.good() && *DCENTER) {
+          m_prevDragCenter = true;
+          *DCENTER.ptr() = false;
+          m_bDragCenterOverridden = true;
+        }
+      }
+    } else {
+      // Floating windows keep their own geometry when un-fullscreened, so the
+      // placement below sticks and defines the hotspot that beginDragTarget
+      // captures. This is the established, verified behavior: do not disable
+      // drag_center_window here (floating restores keep Hyprland's native
+      // centering/remap), and do not route floating windows through the tiled
+      // path above.
+      Fullscreen::controller()->setFullscreenMode(window,
+                                                  Fullscreen::FSMODE_NONE);
+      // Place the restored window so the grab point stays under the cursor.
+      // Native beginDragTarget captures the hotspot from the position at begin
+      // time, which can still be the pre-restore one, so place it explicitly.
+      auto box = window->layoutTarget()->position();
+      const auto reserved = window->getFullWindowReservedArea();
+      box.x = cursor.x - box.w * anchor;
+      box.y = cursor.y + reserved.topLeft.y - m_grabOffsetY;
+      g_layoutManager->setTargetGeom(box, window->layoutTarget());
+      window->layoutTarget()->warpPositionSize();
+    }
+  } else if (!window->isFloating() && !m_bDragCenterOverridden) {
+    // Normal (non-maximized) tiled drag: same rule as above — do not float,
+    // do not place; just disable centering so the native tiled drag keeps the
+    // grabbed point under the cursor and still re-tiles on release.
+    //
+    // Limitation (documented; do not attempt to compensate again):
+    // Hyprland's drag controller maps the grab as a fraction of the window's
+    // CONTENT box and clamps that fraction to [0,1]. A press in the titlebar
+    // lies above that box, so the vertical fraction is always negative and
+    // clamps to 0: the cursor lands on the content's top edge no matter where
+    // in the bar the press happened. Offsetting the window before or during
+    // the drag cannot survive this clamp (verified empirically with 1x/2x
+    // bar-height and per-grab offsets), and floating tiled windows here would
+    // break the native float-on-drag / re-tile-on-drop lifecycle. A real fix
+    // requires changing the clamp or the reference box in Hyprland's
+    // DragController.
+    static const auto DCENTER =
+        CConfigValue<Config::BOOL>("binds:drag_center_window");
+    if (DCENTER.good() && *DCENTER) {
+      m_prevDragCenter = true;
+      *DCENTER.ptr() = false;
+      m_bDragCenterOverridden = true;
+    }
+  }
+  if (!window->isFloating()) {
+    // Prepared for Hyprland removing the [0,1] grab clamp in DragController:
+    // today the clamp pins a titlebar press to fraction 0, so this shift is
+    // inert; once removed, it makes the unclamped fraction map place the
+    // grabbed point exactly under the cursor. Mirrors the content-box
+    // reference and the 0.8489x float rule; revisit if those change.
+    const auto BARH = g_pOmarchyFloatingGlobalState->config.barHeight->value();
+    const auto GRAB = std::clamp(m_grabOffsetY, 0.0, static_cast<double>(BARH));
     auto box = window->layoutTarget()->position();
-    const auto reserved = window->getFullWindowReservedArea();
-    box.x = cursor.x - box.w * anchor;
-    box.y = cursor.y + reserved.topLeft.y - offset;
+    const double H = box.h;
+    const auto MIN = window->layoutTarget()->minSize();
+    const double NEWH = std::max(std::floor(H * 0.8489),
+                                 MIN ? static_cast<double>(MIN->y) : 0.0);
+    const double OFFSET = NEWH > 0.0 ? (BARH - GRAB) * (H / NEWH - 1.0) : 0.0;
+    box.y += OFFSET;
     g_layoutManager->setTargetGeom(box, window->layoutTarget());
     window->layoutTarget()->warpPositionSize();
+    auto cur = window->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
+    cur.y += OFFSET;
+    window->layoutTarget()->setPositionGlobal(
+        CBox{cur, window->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT)});
   }
+  m_bDragPending = false;
   g_layoutManager->beginDragTarget(window->layoutTarget(), MBIND_MOVE);
   m_bDraggingThis = true;
   LOG(Log::DEBUG, "[hyprbars] Dragging initiated on {:x}", (uintptr_t)m_pWindow.lock().get());
@@ -455,20 +1001,68 @@ void COmarchyFloatingHyprBar::keepTitlebarReachable() {
   LOG(Log::DEBUG, "[hyprbars] Moved {:x} to keep its titlebar reachable", (uintptr_t)window.get());
 }
 
+static bool isMinimizeCmd(const std::string &cmd) {
+  return cmd.find("window-minimize") != std::string::npos ||
+         cmd.find("minimize") != std::string::npos;
+}
+
+static bool minimizeButtonVisibleFor(const PHLWINDOW &win) {
+  // The dock is reachable from every layout now, so a minimized window can
+  // always be restored from it; the minimize button is shown unconditionally,
+  // floating and tiled alike.
+  return true;
+}
+
+static std::vector<size_t> visibleButtonIndices(const PHLWINDOW &win) {
+  std::vector<size_t> indices;
+  const bool showMinimize = minimizeButtonVisibleFor(win);
+  const auto &buttons = g_pOmarchyFloatingGlobalState->buttons;
+  for (size_t i = 0; i < buttons.size(); ++i)
+    if (!(isMinimizeCmd(buttons[i].cmd) && !showMinimize))
+      indices.push_back(i);
+  return indices;
+}
+
+static std::vector<size_t> fitVisibleButtonIndices(const PHLWINDOW &win,
+                                                   float availableWidth) {
+  const auto candidates = visibleButtonIndices(win);
+  std::vector<size_t> out;
+  float remaining = availableWidth;
+  for (const size_t i : candidates) {
+    const float space =
+        g_pOmarchyFloatingGlobalState->buttons[i].size +
+        g_pOmarchyFloatingGlobalState->config.barButtonPadding->value();
+    if (remaining < space)
+      break;
+    out.push_back(i);
+    remaining -= space;
+  }
+  return out;
+}
+static float visibleButtonsWidth(const PHLWINDOW &win) {
+  float width = g_pOmarchyFloatingGlobalState->config.barButtonPadding->value();
+  for (const size_t i : visibleButtonIndices(win))
+    width += g_pOmarchyFloatingGlobalState->buttons[i].size +
+             g_pOmarchyFloatingGlobalState->config.barButtonPadding->value();
+  return width;
+}
+
 bool COmarchyFloatingHyprBar::doButtonPress(Config::INTEGER barPadding, Config::INTEGER barButtonPadding, Config::INTEGER barHeight, Vector2D COORDS,
                                             const bool BUTTONSRIGHT) {
+  const auto win = m_pWindow.lock();
+  const auto indices =
+      fitVisibleButtonIndices(win, assignedBoxGlobal().w - 2.f * barPadding);
   // check if on a button
   const auto BARBUF = Vector2D{(int)assignedBoxGlobal().w, barHeight};
-  const auto visibleCount = getVisibleButtonCount(barButtonPadding, barPadding, BARBUF, 1.0f);
   float offset = barPadding;
 
-  for (size_t i = 0; i < visibleCount; ++i) {
+  for (const size_t i : indices) {
     auto &b = g_pOmarchyFloatingGlobalState->buttons[i];
     Vector2D currentPos = Vector2D{(BUTTONSRIGHT ? BARBUF.x - b.size - offset : offset), (BARBUF.y - b.size) / 2.0}.floor();
 
     if (VECINRECT(COORDS, currentPos.x, currentPos.y, currentPos.x + b.size, currentPos.y + b.size)) {
       // hit on close
-      Config::Supplementary::executor()->spawn(windowCommand(b.cmd, m_pWindow.lock()));
+      Config::Supplementary::executor()->spawn(windowCommand(b.cmd, win));
       return true;
     }
 
@@ -486,10 +1080,7 @@ void COmarchyFloatingHyprBar::renderBarTitle(const Vector2D &bufferSize, const f
   const auto BARPADDING = g_pOmarchyFloatingGlobalState->config.barPadding->value();
   const auto BARBUTTONPADDING = g_pOmarchyFloatingGlobalState->config.barButtonPadding->value();
 
-  float buttonSizes = BARBUTTONPADDING;
-  for (auto &b : g_pOmarchyFloatingGlobalState->buttons) {
-    buttonSizes += b.size + BARBUTTONPADDING;
-  }
+  float buttonSizes = visibleButtonsWidth(m_pWindow.lock());
 
   const int scaledSize = std::round(SIZE * scale);
   const auto scaledButtonsSize = buttonSizes * scale;
@@ -623,22 +1214,6 @@ static SP<Render::ITexture> drawButtonShape(const std::string &shape, const CHyp
   return TEXTURE;
 }
 
-size_t COmarchyFloatingHyprBar::getVisibleButtonCount(Config::INTEGER barButtonPadding, Config::INTEGER barPadding, const Vector2D &bufferSize,
-                                                      const float scale) {
-  float availableSpace = bufferSize.x - barPadding * scale * 2;
-  size_t count = 0;
-
-  for (const auto &button : g_pOmarchyFloatingGlobalState->buttons) {
-    const float buttonSpace = (std::max(0.0f, button.size) + barButtonPadding) * scale;
-    if (availableSpace >= buttonSpace) {
-      count++;
-      availableSpace -= buttonSpace;
-    } else
-      break;
-  }
-
-  return count;
-}
 
 void COmarchyFloatingHyprBar::renderBarButtons(Render::CRenderContext &ctx, CBox *barBox, const float scale, const float a) {
   const auto BARBUTTONPADDING = g_pOmarchyFloatingGlobalState->config.barButtonPadding->value();
@@ -650,10 +1225,14 @@ void COmarchyFloatingHyprBar::renderBarButtons(Render::CRenderContext &ctx, CBox
   const auto BUTTONBORDERCOLOR = g_pOmarchyFloatingGlobalState->config.buttonBorderColor->value();
 
   const bool BUTTONSRIGHT = ALIGNBUTTONS != "left";
-  const auto visibleCount = getVisibleButtonCount(BARBUTTONPADDING, BARPADDING, Vector2D{(int)assignedBoxGlobal().w, 0}, 1.0f);
+  // Filter hidden buttons before measuring width so drawing and hit-testing
+  // agree on which buttons exist.
+  const auto win = m_pWindow.lock();
+  const auto visibleIndices =
+      fitVisibleButtonIndices(win, barBox->w / scale - 2.f * BARPADDING);
 
-  float offset = BARPADDING * scale;
-  for (size_t i = 0; i < visibleCount; ++i) {
+  int offset = BARPADDING * scale;
+  for (const size_t i : visibleIndices) {
     auto &button = g_pOmarchyFloatingGlobalState->buttons[i];
     const auto scaledButtonSize = button.size * scale;
     const auto scaledButtonsPad = BARBUTTONPADDING * scale;
@@ -708,14 +1287,19 @@ void COmarchyFloatingHyprBar::renderBarButtonsText(Render::CRenderContext &ctx, 
 
   const bool BUTTONSRIGHT = ALIGNBUTTONS != "left";
   const auto BARBUF = Vector2D{(int)assignedBoxGlobal().w, HEIGHT};
-  const auto visibleCount = getVisibleButtonCount(BARBUTTONPADDING, BARPADDING, BARBUF, 1.0f);
   const auto COORDS = cursorRelativeToBar();
   const bool HOVERVALID = inputIsValid();
 
-  float offset = BARPADDING * scale;
+  // Same filtered list as renderBarButtons and the press handler: filter
+  // hidden buttons first, then fit by width.
+  const auto win = m_pWindow.lock();
+  const auto visibleIndices =
+      fitVisibleButtonIndices(win, barBox->w / scale - 2.f * BARPADDING);
+
+  int offset = BARPADDING * scale;
   float noScaleOffset = BARPADDING;
 
-  for (size_t i = 0; i < visibleCount; ++i) {
+  for (const size_t i : visibleIndices) {
     auto &button = g_pOmarchyFloatingGlobalState->buttons[i];
     const auto scaledButtonSize = button.size * scale;
     const auto scaledButtonsPad = BARBUTTONPADDING * scale;
@@ -761,13 +1345,13 @@ void COmarchyFloatingHyprBar::renderBarButtonsText(Render::CRenderContext &ctx, 
 }
 
 void COmarchyFloatingHyprBar::draw(Render::CRenderContext &ctx, PHLMONITOR pMonitor, const float &a, const Render::SWindowRenderPresentation &presentation) {
-  const auto ENABLED = g_pOmarchyFloatingGlobalState->config.enabled->value();
+  const auto ENABLED = isEffectivelyShown();
 
   if (m_bLastEnabledState != ENABLED) {
     m_bLastEnabledState = ENABLED;
     if (!ENABLED)
       clearTopEdgeCursor();
-    g_pDecorationPositioner->repositionDeco(this);
+    applyShownGeometry();
   }
 
   // A window changes its mind about decorations without telling the rules,
@@ -934,6 +1518,7 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
   // The icon and title are rendered at the monitor's scale. A window dragged
   // between monitors of different scales is drawn on each, so one texture is
   // kept per scale; otherwise it shows at the other monitor's size.
+  const float visibleButtonsW = visibleButtonsWidth(PWINDOW);
   // The icon takes room from the title, so one coming or going redraws it.
   const std::string icon = g_pOmarchyFloatingGlobalState->config.barAppIcon->value() ? omarchyAppIcon(PWINDOW->metadata().appID()) : "";
   const bool ICONCHANGED = icon != m_szIcon;
@@ -949,8 +1534,10 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
     std::string title = omarchyAppName(PWINDOW->metadata().appID());
     if (title.empty())
       title = PWINDOW->metadata().title();
-    if (m_szLastTitle != title || m_bWindowSizeChanged || m_bTitleColorChanged || ICONCHANGED)
+    if (m_szLastTitle != title || m_bWindowSizeChanged || m_bTitleColorChanged || m_fCachedTitleButtonsWidth != visibleButtonsW || ICONCHANGED) {
       m_titleTexByScale.clear();
+      m_fCachedTitleButtonsWidth = visibleButtonsW;
+    }
     m_szLastTitle = title;
     auto &tex = m_titleTexByScale[static_cast<int>(std::round(pMonitor->m_scale * 100))];
     if (!tex || tex->m_texID == 0) {
@@ -979,10 +1566,7 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
     const auto BARBUTTONPADDING = g_pOmarchyFloatingGlobalState->config.barButtonPadding->value();
     const auto ALIGN = g_pOmarchyFloatingGlobalState->config.barTextAlign->value();
 
-    float buttonSizes = BARBUTTONPADDING;
-    for (auto &b : g_pOmarchyFloatingGlobalState->buttons) {
-      buttonSizes += b.size + BARBUTTONPADDING;
-    }
+    const float buttonSizes = visibleButtonsWidth(PWINDOW);
 
     const auto scaledBorderSize = PWINDOW->presentation().borderSize() * pMonitor->m_scale;
     const auto scaledButtonsSize = buttonSizes * pMonitor->m_scale;
@@ -1049,7 +1633,7 @@ void COmarchyFloatingHyprBar::onConfigReloaded() {
 
   // Bars start disabled, so the reload that enables them has to make room for
   // them, as a change in m_hidden does.
-  const auto ENABLED = g_pOmarchyFloatingGlobalState->config.enabled->value();
+  const auto ENABLED = isEffectivelyShown();
   if (!ENABLED)
     clearTopEdgeCursor();
   if (m_bLastEnabledState != ENABLED) {
@@ -1072,7 +1656,7 @@ uint64_t COmarchyFloatingHyprBar::getDecorationFlags() {
   return DECORATION_ALLOWS_MOUSE_INPUT | (g_pOmarchyFloatingGlobalState->config.barPartOfWindow->value() ? DECORATION_PART_OF_MAIN_WINDOW : 0);
 }
 
-CBox COmarchyFloatingHyprBar::assignedBoxGlobal() {
+CBox COmarchyFloatingHyprBar::assignedBoxGlobal() const {
   if (!validMapped(m_pWindow))
     return {};
 
@@ -1107,9 +1691,11 @@ void COmarchyFloatingHyprBar::updateRules() {
     m_bWantsServerDecorations = m_bFollowsDecorationMode && omarchyWantsServerDecorations(PWINDOW);
     m_hidden = m_bFollowsDecorationMode ? !m_bWantsServerDecorations : truthy(NOBAR);
   }
+  // workspace_tag is an optional restriction across every layout; empty means
+  // every window in an enabled layout gets a bar.
   const auto workspaceTag = g_pOmarchyFloatingGlobalState->config.workspaceTag->value();
   if (!workspaceTag.empty())
-    m_hidden = m_hidden || !PWINDOW->isFloating() || !PWINDOW->m_ruleApplicator->m_tagKeeper.isTagged(workspaceTag);
+    m_hidden = m_hidden || !PWINDOW->m_ruleApplicator->m_tagKeeper.isTagged(workspaceTag);
   if (PWINDOW->m_ruleApplicator->m_otherProps.props.contains(g_pOmarchyFloatingGlobalState->barColorRuleIdx))
     m_bForcedBarColor = CHyprColor(
         Config::ParserUtils::parseColor(PWINDOW->m_ruleApplicator->m_otherProps.props.at(g_pOmarchyFloatingGlobalState->barColorRuleIdx)->effect).value_or(0));
@@ -1130,7 +1716,12 @@ void COmarchyFloatingHyprBar::updateRules() {
 }
 
 void COmarchyFloatingHyprBar::damageOnButtonHover() {
-  if (m_hidden || !g_pOmarchyFloatingGlobalState->config.enabled->value() || !inputIsValid()) {
+  const auto BAR = assignedBoxGlobal();
+  const auto MOUSE = g_pInputManager->getMouseCoordsInternal();
+
+  // No pointer over the drawn bar: hover can only be "none". Clear any stale
+  // highlight without scanning buttons (cheap O(1) check per motion).
+  if (m_hidden || BAR.w <= 0 || !BAR.containsPoint(MOUSE)) {
     if (m_iButtonHoverState != 0) {
       m_iButtonHoverState = 0;
       damageEntire();
@@ -1144,21 +1735,27 @@ void COmarchyFloatingHyprBar::damageOnButtonHover() {
   const auto ALIGNBUTTONS = g_pOmarchyFloatingGlobalState->config.barButtonsAlignment->value();
   const bool BUTTONSRIGHT = ALIGNBUTTONS != "left";
 
-  const auto BARBUF = Vector2D{(int)assignedBoxGlobal().w, HEIGHT};
-  const auto visibleCount = getVisibleButtonCount(BARBUTTONPADDING, BARPADDING, BARBUF, 1.0f);
-  float offset = BARPADDING;
-
-  const auto COORDS = cursorRelativeToBar();
+  const auto COORDS = MOUSE - BAR.pos();
+  const float available = BAR.w - 2.f * BARPADDING;
 
   unsigned int hoverState = 0;
-  for (size_t i = 0; i < visibleCount; ++i) {
-    const auto &b = g_pOmarchyFloatingGlobalState->buttons[i];
-    Vector2D currentPos = Vector2D{(BUTTONSRIGHT ? BARBUF.x - b.size - offset : offset), (BARBUF.y - b.size) / 2.0}.floor();
-
-    if (i < 32 && VECINRECT(COORDS, currentPos.x, currentPos.y, currentPos.x + b.size, currentPos.y + b.size))
+  float offset = BARPADDING;
+  const auto &buttons = g_pOmarchyFloatingGlobalState->buttons;
+  // Mirror fitVisibleButtonIndices(): visible buttons left-to-right until the
+  // bar's width runs out, capped at the 32-button hover bitfield. No vector
+  // allocations: this runs on every pointer motion.
+  for (size_t i = 0; i < buttons.size() && i < 32; ++i) {
+    const auto &b = buttons[i];
+    if (isMinimizeCmd(b.cmd) && !minimizeButtonVisibleFor(m_pWindow.lock()))
+      continue;
+    const float space = b.size + BARBUTTONPADDING;
+    if (available - (offset - BARPADDING) < space)
+      break;
+    Vector2D currentPos =
+        Vector2D{(BUTTONSRIGHT ? BAR.w - b.size - offset : offset), (HEIGHT - b.size) / 2.0}.floor();
+    if (VECINRECT(COORDS, currentPos.x, currentPos.y, currentPos.x + b.size, currentPos.y + b.size))
       hoverState |= 1u << i;
-
-    offset += BARBUTTONPADDING + b.size;
+    offset += space;
   }
 
   if (hoverState != m_iButtonHoverState) {

@@ -178,6 +178,14 @@ int newOmarchyFloatingLuaButton(lua_State *L) {
   return 0;
 }
 
+static void setLastInputTouch(bool touch) {
+  if (g_pOmarchyFloatingGlobalState->lastInputTouch == touch)
+    return;
+  g_pOmarchyFloatingGlobalState->lastInputTouch = touch;
+  for (auto &b : g_pOmarchyFloatingGlobalState->bars)
+    if (b)
+      b->refreshShownState();
+}
 static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
   if (g_pOmarchyFloatingGlobalState) {
     exitOmarchyFloating();
@@ -239,6 +247,32 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
       makeShared<Config::Values::CStringValue>("plugin:hyprbars:on_double_click", "Action to execute on double click of the bar", "");
   state->config.workspaceTag =
       makeShared<Config::Values::CStringValue>("plugin:hyprbars:workspace_tag", "Restrict bars to windows with this tag", "");
+  state->config.showModeCursorProximity = makeShared<Config::Values::CIntValue>(
+      "plugin:hyprbars:show_mode_cursor_proximity",
+      "In active/hover mode only show the bar while the pointer is within this "
+      "many pixels of the window's top; 0 disables",
+      0);
+  state->config.showMode = makeShared<Config::Values::CStringValue>(
+      "plugin:hyprbars:show_mode",
+      "When to show bars: \"active\" (focused windows only) or \"hover\" "
+      "(pointer over the window or its bar); unset shows them always",
+      "");
+  {
+    auto &opt = state->config.typeEnabled["floating"];
+    opt.path = "plugin:hyprbars:floating_enabled";
+    opt.desc = "Whether titlebars are drawn on floating windows. Overrides the "
+               "legacy `enabled` option when set; unset falls back to it.";
+    opt.value = makeShared<Config::Values::CBoolValue>(opt.path.c_str(),
+                                                       opt.desc.c_str(), false);
+  }
+  {
+    auto &opt = state->config.typeEnabled["tiled"];
+    opt.path = "plugin:hyprbars:tiled_enabled";
+    opt.desc = "Whether titlebars are drawn on tiled windows. Independent of "
+               "`enabled`; default off.";
+    opt.value = makeShared<Config::Values::CBoolValue>(opt.path.c_str(),
+                                                       opt.desc.c_str(), false);
+  }
 
   const SP<Config::Values::IValue> configValues[] = {
       state->config.barColor,
@@ -265,6 +299,10 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
       state->config.workspaceTag,
       state->config.iconOnHover,
       state->config.onDoubleClick,
+      state->config.showModeCursorProximity,
+      state->config.showMode,
+      state->config.typeEnabled["floating"].value,
+      state->config.typeEnabled["tiled"].value,
   };
 
   for (const auto &value : configValues) {
@@ -282,6 +320,32 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
 
   g_pOmarchyFloatingGlobalState->listeners.windowOpen = Event::bus()->m_events.window.open.listen([](PHLWINDOW w) { onNewWindow(w); });
   g_pOmarchyFloatingGlobalState->listeners.windowUpdateRules = Event::bus()->m_events.window.updateRules.listen([](PHLWINDOW w) { onUpdateWindowRules(w); });
+
+  // Touch has no hover: a hover-mode bar falls back to active while a touch
+  // gesture is the last input, until the pointer is used again. Flipping the
+  // input kind changes what the bars draw, so refresh them on the flip.
+  g_pOmarchyFloatingGlobalState->listeners.touchDown =
+      Event::bus()->m_events.input.touch.down.listen(
+          [](ITouch::SDownEvent, Event::SCallbackInfo &) {
+            setLastInputTouch(true);
+          });
+  g_pOmarchyFloatingGlobalState->listeners.touchMotion =
+      Event::bus()->m_events.input.touch.motion.listen(
+          [](ITouch::SMotionEvent, Event::SCallbackInfo &) {
+            setLastInputTouch(true);
+          });
+  g_pOmarchyFloatingGlobalState->listeners.mouseMove =
+      Event::bus()->m_events.input.mouse.move.listen(
+          [](Vector2D, Event::SCallbackInfo &) {
+            setLastInputTouch(false);
+            omarchyOnMouseMoveGlobal();
+          });
+  g_pOmarchyFloatingGlobalState->listeners.mouseButton =
+      Event::bus()->m_events.input.mouse.button.listen(
+          [](IPointer::SButtonEvent, Event::SCallbackInfo &) {
+            setLastInputTouch(false);
+          });
+
   g_pOmarchyFloatingGlobalState->listeners.preConfigReload = Event::bus()->m_events.config.preReload.listen([] { onPreConfigReload(); });
   g_pOmarchyFloatingGlobalState->listeners.configReloaded = Event::bus()->m_events.config.reloaded.listen([] { onConfigReloaded(); });
 
