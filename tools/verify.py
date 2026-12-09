@@ -778,6 +778,36 @@ end
     time.sleep(.4)
     assert client()['at'][1] >= 30, client()
     print('PASS: show_mode_cursor_proximity gates active mode on distance to top; unset restores default', flush=True)
+    # A fullscreened window must reclaim the bar's reserved strip when the bar
+    # hides, even while other windows share the layout (a monitor recalc alone
+    # does not re-position it).
+    ctl('eval', 'hl.config({ plugin = { hyprbars = { tiled_enabled = true, show_mode = "hover", show_mode_cursor_proximity = 50, workspace_tag = "" } } })')
+    fs_sibling = subprocess.Popen(['foot', '--app-id=omarchy-titlebars-fs-sibling', 'sleep', '90'], env=env, stdout=log, stderr=log)
+    for _ in range(60):
+      if len(json.loads(ctl('clients', '-j'))) == 2:
+        break
+      time.sleep(.1)
+    assert len(json.loads(ctl('clients', '-j'))) == 2
+    fs_addr = [w['address'] for w in json.loads(ctl('clients', '-j')) if w['address'] != second_address][0]
+    ctl('dispatch', f'hl.dsp.window.fullscreen({{ mode = "maximized", action = "set", window = "address:{fs_addr}" }})')
+    wait_for(lambda: next(w for w in clients() if w['address'] == fs_addr)['fullscreen'] == 1, 'Window did not maximize')
+    pointer(['move 1276 796', 'wait 150'])
+    time.sleep(.4)
+    hidden_at = next(w for w in clients() if w['address'] == fs_addr)['at'][1]
+    pointer([f'move 640 {hidden_at + 12}', 'wait 150'])
+    time.sleep(.4)
+    shown = next(w for w in clients() if w['address'] == fs_addr)
+    assert shown['at'][1] >= hidden_at + 20, (hidden_at, shown)
+    capture('fullscreen-proximity-shown')
+    pointer([f'move 640 {hidden_at + 250}', 'wait 150'])
+    time.sleep(.4)
+    after = next(w for w in clients() if w['address'] == fs_addr)
+    assert after['at'][1] < shown['at'][1] - 15, (shown, after)
+    capture('fullscreen-proximity-hidden')
+    ctl('dispatch', f'hl.dsp.window.fullscreen({{ mode = "maximized", action = "unset", window = "address:{fs_addr}" }})')
+    stop_client(fs_sibling)
+    wait_for(lambda: len(clients()) == 1, 'Fullscreen sibling did not unmap')
+    print('PASS: fullscreen bar hide releases reserved space with other windows on the layout', flush=True)
     # Dragging a tiled window by its titlebar must float it and keep the
     # vertical grab point under the cursor, like the maximized-window restore.
     # Two tiled windows are needed so dwindle leaves real draggable tiles; a

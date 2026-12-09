@@ -336,7 +336,10 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
           });
   g_pOmarchyFloatingGlobalState->listeners.mouseMove =
       Event::bus()->m_events.input.mouse.move.listen(
-          [](Vector2D, Event::SCallbackInfo &) { setLastInputTouch(false); });
+          [](Vector2D, Event::SCallbackInfo &) {
+            setLastInputTouch(false);
+            omarchyOnMouseMoveGlobal();
+          });
   g_pOmarchyFloatingGlobalState->listeners.mouseButton =
       Event::bus()->m_events.input.mouse.button.listen(
           [](IPointer::SButtonEvent, Event::SCallbackInfo &) {

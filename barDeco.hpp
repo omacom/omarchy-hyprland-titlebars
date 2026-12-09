@@ -22,6 +22,10 @@
 namespace Event {
 struct SCallbackInfo;
 }
+// Called from the single global mouse-move listener (main.cpp). Computes the
+// one hit-test shared by every bar for that event (when any bar tracks the
+// pointer) and fans out to all bars.
+void omarchyOnMouseMoveGlobal();
 
 class COmarchyFloatingHyprBar : public IHyprWindowDecoration {
 public:
@@ -58,6 +62,12 @@ public:
   void updateFocus(PHLWINDOW activeWindow);
   void applyActiveResize(bool shown);
   void refreshShownState();
+  // Event entry point, also called by the global omarchyOnMouseMoveGlobal().
+  void onMouseMove(Vector2D coords);
+  // True while a titlebar press may become a drag, or a drag is active.
+  // During an active drag the bar's visibility is pinned and pointer tracking
+  // is unnecessary.
+  bool isDragging() const { return m_bDraggingThis || m_bDragPending; }
 
 private:
   SBoxExtents m_seExtents;
@@ -98,6 +108,7 @@ private:
   bool isPointerOver() const;
   bool isPointerOverBar() const;
   bool withinProximity() const;
+  void applyShownGeometry();
   void applyShownStateChange();
   void updateHover();
   double proximityDistance() const;
@@ -115,7 +126,6 @@ private:
   void onMouseButton(Event::SCallbackInfo &info, IPointer::SButtonEvent e);
   void onTouchDown(Event::SCallbackInfo &info, ITouch::SDownEvent e);
   void onTouchUp(Event::SCallbackInfo &info, ITouch::SUpEvent e);
-  void onMouseMove(Vector2D coords);
   void onTouchMove(Event::SCallbackInfo &info, ITouch::SMotionEvent e);
 
   void handleDownEvent(Event::SCallbackInfo &info, std::optional<ITouch::SDownEvent> touchEvent);
@@ -136,7 +146,6 @@ private:
   CHyprSignalListener m_pTouchUpCallback;
 
   CHyprSignalListener m_pTouchMoveCallback;
-  CHyprSignalListener m_pMouseMoveCallback;
   CHyprSignalListener m_pFocusCallback;
 
   std::string m_szLastTitle;
