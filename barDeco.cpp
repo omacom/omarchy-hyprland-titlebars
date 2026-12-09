@@ -931,6 +931,24 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
   g_pHyprOpenGL->renderRect(ctx, titleBarBox, color,
                             {.round = static_cast<int>(scaledRounding), .roundingPower = PWINDOW->presentation().roundingPower(), .blur = SHOULDBLUR && !ROUNDING, .blurA = a});
 
+  // A window with a transformer (wobble, motion blur) is first drawn into a
+  // sized work buffer that has no stencil attachment, so the stencil above cuts
+  // nothing and the fill below the bar shows through a translucent window.
+  // That buffer starts out clear, so wipe the fill back out of the window's
+  // shape: the rounding shader discards what lies outside its corners, which
+  // stay filled as they would through the stencil.
+  if (ROUNDING && ctx.m_data.renderingTransformedSource) {
+    CRegion eraseDamage = ctx.m_data.damage;
+    eraseDamage.intersect(blurBox);
+    if (!eraseDamage.empty()) {
+      g_pHyprOpenGL->setCapStatus(GL_BLEND, true);
+      g_pHyprOpenGL->blendFunc(GL_ZERO, GL_ONE_MINUS_SRC_ALPHA);
+      g_pHyprOpenGL->renderRect(ctx, windowBox, CHyprColor(0, 0, 0, 1),
+                                {.damage = &eraseDamage, .round = static_cast<int>(scaledRounding), .roundingPower = PWINDOW->presentation().roundingPower()});
+      g_pHyprOpenGL->blendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    }
+  }
+
   // The icon and title are rendered at the monitor's scale. A window dragged
   // between monitors of different scales is drawn on each, so one texture is
   // kept per scale; otherwise it shows at the other monitor's size.
