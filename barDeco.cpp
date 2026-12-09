@@ -1209,22 +1209,6 @@ static SP<Render::ITexture> drawButtonShape(const std::string &shape, const CHyp
   return TEXTURE;
 }
 
-size_t COmarchyFloatingHyprBar::getVisibleButtonCount(Config::INTEGER barButtonPadding, Config::INTEGER barPadding, const Vector2D &bufferSize,
-                                                      const float scale) {
-  float availableSpace = bufferSize.x - barPadding * scale * 2;
-  size_t count = 0;
-
-  for (const auto &button : g_pOmarchyFloatingGlobalState->buttons) {
-    const float buttonSpace = (std::max(0.0f, button.size) + barButtonPadding) * scale;
-    if (availableSpace >= buttonSpace) {
-      count++;
-      availableSpace -= buttonSpace;
-    } else
-      break;
-  }
-
-  return count;
-}
 
 void COmarchyFloatingHyprBar::renderBarButtons(Render::CRenderContext &ctx, CBox *barBox, const float scale, const float a) {
   const auto BARBUTTONPADDING = g_pOmarchyFloatingGlobalState->config.barButtonPadding->value();
