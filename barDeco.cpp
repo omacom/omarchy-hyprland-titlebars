@@ -52,14 +52,17 @@ static constexpr std::chrono::milliseconds POINTER_EVAL_INTERVAL{16};
 static constexpr double PROXIMITY_HYSTERESIS = 8.0;
 // Stamp of the last shared hit-test computation.
 static Time::steady_tp s_lastHitTestEval{};
-// One CViewHitTester result shared by every bar for a given pointer position:
-// the global mouse-move listener computes it once per event, and isPointerOver
-// /inputIsValid reuse it while the pointer hasn't moved, so an event with N
-// open windows runs one hit-test instead of N.
+// One CViewHitTester result shared by every bar while a single mouse-move
+// event is being dispatched (see omarchyOnMouseMoveGlobal): an event with N
+// open windows runs one hit-test instead of N. It is valid only during that
+// dispatch — press-time and frame-time lookups recompute, so a window that
+// closed, moved, or changed stacking without pointer motion never serves a
+// stale target.
 static struct {
   std::optional<Vector2D> at;
   PHLWINDOW top;
 } s_sharedHitTest;
+static bool s_processingMotion = false;
 
 using namespace Render::GL;
 
@@ -136,10 +139,12 @@ void omarchyOnMouseMoveGlobal() {
   } else if (!pointerTrackingNeeded())
     s_sharedHitTest.at.reset();
 
+  s_processingMotion = true;
   for (auto &b : G.bars) {
     if (const auto bar = b.lock())
       bar->onMouseMove(MOUSE);
   }
+  s_processingMotion = false;
 }
 
 
@@ -461,7 +466,7 @@ bool COmarchyFloatingHyprBar::isPointerOver() const {
   // omarchyOnMouseMoveGlobal(); fall back to computing (and caching) it here
   // for calls from elsewhere (presses, draws).
   PHLWINDOW TOP;
-  if (s_sharedHitTest.at == MOUSE)
+  if (s_processingMotion && s_sharedHitTest.at == MOUSE)
     TOP = s_sharedHitTest.top;
   else {
     Desktop::CViewHitTester hitTester{*Desktop::viewState()};
@@ -529,7 +534,7 @@ bool COmarchyFloatingHyprBar::inputIsValid() {
   // Same shared hit-test as isPointerOver(); the layer checks below still use
   // this event's own tester.
   PHLWINDOW WINDOWATCURSOR;
-  if (s_sharedHitTest.at == MOUSE)
+  if (s_processingMotion && s_sharedHitTest.at == MOUSE)
     WINDOWATCURSOR = s_sharedHitTest.top;
   else {
     WINDOWATCURSOR = hitTester.windowAt(MOUSE, Desktop::View::RESERVED_EXTENTS | Desktop::View::INPUT_EXTENTS | Desktop::View::ALLOW_FLOATING);
@@ -1744,7 +1749,7 @@ void COmarchyFloatingHyprBar::damageOnButtonHover() {
     if (isMinimizeCmd(b.cmd) && !minimizeButtonVisibleFor(m_pWindow.lock()))
       continue;
     const float space = b.size + BARBUTTONPADDING;
-    if (available - offset < space)
+    if (available - (offset - BARPADDING) < space)
       break;
     Vector2D currentPos =
         Vector2D{(BUTTONSRIGHT ? BAR.w - b.size - offset : offset), (HEIGHT - b.size) / 2.0}.floor();
