@@ -8,6 +8,7 @@
 #include <hyprland/src/render/gl/GLTexture.hpp>
 #include <hyprland/src/devices/IPointer.hpp>
 #include <hyprland/src/devices/ITouch.hpp>
+#include <hyprland/src/desktop/rule/windowRule/WindowRule.hpp>
 #include <hyprland/src/helpers/AnimatedVariable.hpp>
 #include <hyprland/src/helpers/time/Time.hpp>
 #include <hyprland/src/helpers/signal/Signal.hpp>
@@ -86,7 +87,10 @@ private:
   bool m_bWindowHasFocus = false;
   std::optional<CHyprColor> m_bForcedBarColor;
   std::optional<CHyprColor> m_bForcedTitleColor;
+
   Time::steady_tp m_lastMouseDown{};
+
+  PHLANIMVAR<CHyprColor> m_cRealBarColor;
 
   Vector2D cursorRelativeToBar();
   CBox barBand() const;
@@ -98,7 +102,6 @@ private:
   void updateHover();
   double proximityDistance() const;
 
-  PHLANIMVAR<CHyprColor> m_cRealBarColor;
   void renderPass(Render::CRenderContext &ctx, PHLMONITOR, float const &a);
   void renderBarTitle(const Vector2D &bufferSize, const float scale);
   SP<Render::ITexture> iconTexture(const float scale);
@@ -169,6 +172,7 @@ private:
 
   // for dynamic updates
   int m_iLastHeight = 0;
+
   size_t getVisibleButtonCount(Config::INTEGER barButtonPadding, Config::INTEGER barPadding, const Vector2D &bufferSize, const float scale);
 
   friend class COmarchyFloatingBarPassElement;

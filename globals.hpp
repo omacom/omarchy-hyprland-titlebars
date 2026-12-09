@@ -2,14 +2,14 @@
 
 #include <map>
 
-#include <hyprland/src/config/values/types/BoolValue.hpp>
-#include <hyprland/src/config/values/types/ColorValue.hpp>
-#include <hyprland/src/config/values/types/FontWeightValue.hpp>
-#include <hyprland/src/config/values/types/IntValue.hpp>
-#include <hyprland/src/config/values/types/StringValue.hpp>
-#include <hyprland/src/helpers/signal/Signal.hpp>
 #include <hyprland/src/plugins/PluginAPI.hpp>
 #include <hyprland/src/render/Texture.hpp>
+#include <hyprland/src/helpers/signal/Signal.hpp>
+#include <hyprland/src/config/values/types/BoolValue.hpp>
+#include <hyprland/src/config/values/types/IntValue.hpp>
+#include <hyprland/src/config/values/types/StringValue.hpp>
+#include <hyprland/src/config/values/types/ColorValue.hpp>
+#include <hyprland/src/config/values/types/FontWeightValue.hpp>
 
 inline HANDLE OMARCHY_FLOATING_PHANDLE = nullptr;
 
@@ -52,8 +52,7 @@ struct SOmarchyFloatingGlobalState {
   COmarchyFloatingHyprBar *topEdgeCursorOwner = nullptr;
 
   struct {
-    SP<Config::Values::CColorValue> barColor, textColor, inactiveBarColor,
-        inactiveButtonColor, buttonBorderColor;
+    SP<Config::Values::CColorValue> barColor, textColor, inactiveBarColor, inactiveButtonColor, buttonBorderColor;
     SP<Config::Values::CIntValue> barHeight;
     SP<Config::Values::CIntValue> barTextSize;
     SP<Config::Values::CFontWeightValue> barTextWeight;
@@ -62,17 +61,14 @@ struct SOmarchyFloatingGlobalState {
     SP<Config::Values::CIntValue> buttonRounding;
     SP<Config::Values::CIntValue> showModeCursorProximity;
     SP<Config::Values::CIntValue> buttonBorderSize;
-    SP<Config::Values::CBoolValue> barBlur, barTitleEnabled, barAppIcon,
-        barPartOfWindow, barPrecedenceOverBorder, iconOnHover;
-    SP<Config::Values::CBoolValue> enabled;
+    SP<Config::Values::CBoolValue> barBlur, barTitleEnabled, barAppIcon, barPartOfWindow, barPrecedenceOverBorder, enabled, iconOnHover;
     SP<Config::Values::CStringValue> showMode;
     struct SOption {
       std::string path, desc;
       SP<Config::Values::CBoolValue> value;
     };
     std::map<std::string, SOption> typeEnabled; // "floating" / "tiled"
-    SP<Config::Values::CStringValue> barTextFont, barTextAlign,
-        barButtonsAlignment, onDoubleClick, workspaceTag;
+    SP<Config::Values::CStringValue> barTextFont, barTextAlign, barButtonsAlignment, onDoubleClick, workspaceTag;
   } config;
 
   // Declared last so listeners disconnect before state tears down.
