@@ -333,8 +333,16 @@ end
     modes = re.findall(r'zxdg_toplevel_decoration_v1[@#]\d+\.configure\((\d)\)', own_log_path.read_text())
     assert modes and modes[-1] == '1', f'a window asking for client-side decorations was last told mode {modes[-1:]}'
     assert modes.count('1') == 1, f'client-side decorations were granted repeatedly: {modes}'
+    # The plugin answers this window's decoration requests while loaded. Closing
+    # the window after an unload crashes if any of that was left behind.
+    ctl('plugin', 'unload', str(args.library))
+    time.sleep(.2)
     stop_client(own)
     wait_for(lambda: len(clients()) == 1, 'Self-decorated client did not unmap')
+    time.sleep(.2)
+    assert compositor.poll() is None, 'compositor crashed closing a self-decorated window after the plugin unloaded'
+    ctl('plugin', 'load', str(args.library))
+    time.sleep(.25)
     # A client that destroys its xdg_toplevel before its decoration object
     # (or dies mid-teardown during wl_client_destroy) leaves a stale key in
     # Hyprland's xdg-decoration table while onUnmap refreshes decorations.

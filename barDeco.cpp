@@ -777,8 +777,8 @@ void COmarchyFloatingHyprBar::draw(Render::CRenderContext &ctx, PHLMONITOR pMoni
       updateRules();
       damageEntire();
     }
-    // Hyprland answers each new request itself, so this is checked every time.
-    omarchyGrantClientDecorations(m_pWindow.lock());
+    // Catches a decoration object the window made after its rules were read.
+    omarchyAnswerClientDecorations(m_pWindow.lock(), true);
   }
 
   if (m_hidden || !validMapped(m_pWindow) || !ENABLED)
@@ -1111,6 +1111,7 @@ void COmarchyFloatingHyprBar::updateRules() {
     m_bWantsServerDecorations = m_bFollowsDecorationMode && omarchyWantsServerDecorations(PWINDOW);
     m_hidden = m_bFollowsDecorationMode ? !m_bWantsServerDecorations : truthy(NOBAR);
   }
+  omarchyAnswerClientDecorations(PWINDOW, m_bFollowsDecorationMode);
   const auto workspaceTag = g_pOmarchyFloatingGlobalState->config.workspaceTag->value();
   if (!workspaceTag.empty())
     m_hidden = m_hidden || !PWINDOW->isFloating() || !PWINDOW->m_ruleApplicator->m_tagKeeper.isTagged(workspaceTag);

@@ -7,14 +7,17 @@
 #include <hyprland/src/helpers/math/Math.hpp>
 #include <hyprland/src/helpers/signal/Signal.hpp>
 #include <hyprland/protocols/xdg-shell.hpp>
-#include <hyprland/protocols/xdg-decoration-unstable-v1.hpp>
 #include <hyprutils/math/Edges.hpp>
 
-// Hyprland keeps each toplevel's decoration request and raw wl_resource to
-// itself, so those two headers are read through the same door barDeco.hpp opens
-// for the input manager. Everything they include is in already, so only they
-// are opened.
+#include <functional>
+#include <utility>
+
+// Hyprland keeps each toplevel's decoration request, its request handler and
+// raw wl_resource to itself, so those headers are read through the same door
+// barDeco.hpp opens for the input manager. Everything they include is in
+// already, so only they are opened.
 #define private public
+#include <hyprland/protocols/xdg-decoration-unstable-v1.hpp>
 #include <hyprland/src/protocols/XDGShell.hpp>
 #include <hyprland/src/protocols/XDGDecoration.hpp>
 #undef private
@@ -62,16 +65,70 @@ bool omarchyWantsServerDecorations(PHLWINDOW window) {
   return decoration && decoration->mostRecentlyRequested == ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
 }
 
-void omarchyGrantClientDecorations(PHLWINDOW window) {
-  const auto xdgSurface = xdgSurfaceOf(window);
-  const auto decoration = decorationOf(xdgSurface);
-  if (!decoration || decoration->mostRecentlyRequested != ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE ||
-      decoration->mostRecentlySent == ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE)
-    return;
-
+static void grantClientDecorations(CXDGDecoration* decoration, const SP<CXDGSurfaceResource>& xdgSurface) {
   decoration->m_resource->sendConfigure(ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
   decoration->mostRecentlySent = ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
+  decoration->mostRecentlyRequested = ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
 
   // The mode takes effect with the xdg_surface.configure that follows it.
-  xdgSurface->scheduleConfigure();
+  if (xdgSurface)
+    xdgSurface->scheduleConfigure();
+}
+
+namespace {
+// Stands in for Hyprland's set_mode handler, which it keeps to hand back. It is
+// owned by the decoration it points to, so it cannot outlive it.
+struct SClientSideAnswer {
+  CXDGDecoration* decoration = nullptr;
+  WP<CXDGSurfaceResource> xdgSurface;
+  std::function<void(CZxdgToplevelDecorationV1*, zxdgToplevelDecorationV1Mode)> original;
+
+  void operator()(CZxdgToplevelDecorationV1* resource, zxdgToplevelDecorationV1Mode mode) const {
+    if (mode == ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE)
+      grantClientDecorations(decoration, xdgSurface.lock());
+    else
+      original(resource, mode);
+  }
+};
+}
+
+static void restoreAnswer(CXDGDecoration* decoration) {
+  auto& handler = decoration->m_resource->requests.setMode;
+  if (auto* const answer = handler.target<SClientSideAnswer>()) {
+    // Moved out first: assigning over the handler destroys the answer.
+    auto original = std::move(answer->original);
+    handler = std::move(original);
+  }
+}
+
+void omarchyAnswerClientDecorations(PHLWINDOW window, bool answer) {
+  const auto xdgSurface = xdgSurfaceOf(window);
+  const auto decoration = decorationOf(xdgSurface);
+  if (!decoration)
+    return;
+
+  if (!answer) {
+    restoreAnswer(decoration);
+    return;
+  }
+
+  auto& handler = decoration->m_resource->requests.setMode;
+  if (!handler.target<SClientSideAnswer>())
+    handler = SClientSideAnswer{decoration, xdgSurface, handler};
+
+  // Hyprland has already answered a request made before this was in place.
+  if (decoration->mostRecentlyRequested == ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE &&
+      decoration->mostRecentlySent != ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE)
+    grantClientDecorations(decoration, xdgSurface);
+}
+
+void omarchyRestoreDecorationAnswers() {
+  if (!PROTO::xdgDecoration)
+    return;
+
+  // Only the values are touched: a key can dangle, as in decorationOf().
+  for (auto& [toplevel, decoration] : PROTO::xdgDecoration->m_decorations) {
+    if (decoration && decoration->m_resource)
+      restoreAnswer(decoration.get());
+  }
 }
