@@ -19,25 +19,28 @@
 #include <hyprland/src/protocols/XDGDecoration.hpp>
 #undef private
 
-bool omarchyWantsServerDecorations(PHLWINDOW window) {
-  if (!window || !PROTO::xdgDecoration)
-    return false;
+static SP<CXDGSurfaceResource> xdgSurfaceOf(PHLWINDOW window) {
+  if (!window)
+    return nullptr;
 
   const auto surface = window->resource();
   if (!surface || !surface->m_role || surface->m_role->role() != SURFACE_ROLE_XDG_SHELL)
-    return false;
+    return nullptr;
 
-  const auto xdgSurface = static_cast<CXDGSurfaceRole*>(surface->m_role.get())->m_xdgSurface.lock();
-  if (!xdgSurface)
-    return false;
+  return static_cast<CXDGSurfaceRole*>(surface->m_role.get())->m_xdgSurface.lock();
+}
+
+static CXDGDecoration* decorationOf(const SP<CXDGSurfaceResource>& xdgSurface) {
+  if (!xdgSurface || !PROTO::xdgDecoration)
+    return nullptr;
 
   const auto toplevel = xdgSurface->m_toplevel.lock();
   if (!toplevel || !toplevel->m_resource)
-    return false;
+    return nullptr;
 
   wl_resource* const resource = toplevel->m_resource->resource();
   if (!resource)
-    return false;
+    return nullptr;
 
   // Look up by this window's live wl_resource* instead of iterating
   // m_decorations and calling CXDGToplevelResource::fromResource(): during
@@ -45,11 +48,30 @@ bool omarchyWantsServerDecorations(PHLWINDOW window) {
   // zxdg_toplevel_decoration_v1, leaving a dangling key in m_decorations.
   const auto it = PROTO::xdgDecoration->m_decorations.find(resource);
   if (it == PROTO::xdgDecoration->m_decorations.end() || !it->second || !it->second->m_resource)
-    return false;
+    return nullptr;
 
   wl_resource* const decoResource = it->second->m_resource->resource();
   if (!decoResource || wl_resource_get_client(decoResource) != wl_resource_get_client(resource))
-    return false;
+    return nullptr;
 
-  return it->second->mostRecentlyRequested == ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
+  return it->second.get();
+}
+
+bool omarchyWantsServerDecorations(PHLWINDOW window) {
+  const auto decoration = decorationOf(xdgSurfaceOf(window));
+  return decoration && decoration->mostRecentlyRequested == ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
+}
+
+void omarchyGrantClientDecorations(PHLWINDOW window) {
+  const auto xdgSurface = xdgSurfaceOf(window);
+  const auto decoration = decorationOf(xdgSurface);
+  if (!decoration || decoration->mostRecentlyRequested != ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE ||
+      decoration->mostRecentlySent == ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE)
+    return;
+
+  decoration->m_resource->sendConfigure(ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
+  decoration->mostRecentlySent = ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
+
+  // The mode takes effect with the xdg_surface.configure that follows it.
+  xdgSurface->scheduleConfigure();
 }

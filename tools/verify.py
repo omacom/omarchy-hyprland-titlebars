@@ -323,10 +323,16 @@ end
     time.sleep(.25)
     asking = client()['address']
     assert top_when_maximized(asking) > 12, 'a window asking for server-side decorations lost its bar'
-    own = spawn_client(['foot', '--app-id=omarchy-titlebars-own-frame', '-o', 'csd.preferred=client', 'sleep', '30'])
+    own_log_path = args.artifacts / 'own-frame.log'
+    with own_log_path.open('w') as own_log:
+      own = spawn_client(['foot', '--app-id=omarchy-titlebars-own-frame', '-o', 'csd.preferred=client', 'sleep', '30'], env=dict(env, WAYLAND_DEBUG='client'), stderr=own_log)
     framed = wait_for(lambda: [w for w in clients() if w['class'] == 'omarchy-titlebars-own-frame'], 'Self-decorated client did not map')
     time.sleep(.25)
     assert top_when_maximized(framed[0]['address']) <= 12, 'a window drawing its own decorations got a bar'
+    # Hyprland answers server-side; the plugin has to correct that, and only once.
+    modes = re.findall(r'zxdg_toplevel_decoration_v1[@#]\d+\.configure\((\d)\)', own_log_path.read_text())
+    assert modes and modes[-1] == '1', f'a window asking for client-side decorations was last told mode {modes[-1:]}'
+    assert modes.count('1') == 1, f'client-side decorations were granted repeatedly: {modes}'
     stop_client(own)
     wait_for(lambda: len(clients()) == 1, 'Self-decorated client did not unmap')
     # A client that destroys its xdg_toplevel before its decoration object

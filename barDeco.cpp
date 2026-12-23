@@ -772,9 +772,13 @@ void COmarchyFloatingHyprBar::draw(Render::CRenderContext &ctx, PHLMONITOR pMoni
 
   // A window changes its mind about decorations without telling the rules,
   // as a browser does when its title bar setting is flipped.
-  if (m_bFollowsDecorationMode && validMapped(m_pWindow) && omarchyWantsServerDecorations(m_pWindow.lock()) != m_bWantsServerDecorations) {
-    updateRules();
-    damageEntire();
+  if (m_bFollowsDecorationMode && validMapped(m_pWindow)) {
+    if (omarchyWantsServerDecorations(m_pWindow.lock()) != m_bWantsServerDecorations) {
+      updateRules();
+      damageEntire();
+    }
+    // Hyprland answers each new request itself, so this is checked every time.
+    omarchyGrantClientDecorations(m_pWindow.lock());
   }
 
   if (m_hidden || !validMapped(m_pWindow) || !ENABLED)
