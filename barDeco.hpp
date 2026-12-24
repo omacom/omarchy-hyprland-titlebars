@@ -43,7 +43,6 @@ public:
 
   virtual uint64_t getDecorationFlags();
 
-  bool m_bButtonsDirty = true;
 
   virtual std::string getDisplayName();
 
@@ -65,9 +64,17 @@ private:
   SP<Render::ITexture> m_pTextTex;
   // Title textures keyed by monitor scale x100; see renderPass().
   std::map<int, SP<Render::ITexture>> m_titleTexByScale;
+  // The app's icon, drawn before the title: its file, and a texture per
+  // monitor scale as for the title. A file that would not load keeps an empty
+  // texture, so it is tried once.
+  std::string m_szIcon;
+  std::map<int, SP<Render::ITexture>> m_iconTexByScale;
 
   bool m_bWindowSizeChanged = false;
   bool m_hidden = false;
+  // The no_bar rule is "csd": no bar while the window decorates itself.
+  bool m_bFollowsDecorationMode = false;
+  bool m_bWantsServerDecorations = false;
   bool m_bTitleColorChanged = false;
   bool m_bLastEnabledState = false;
   bool m_bWindowHasFocus = false;
@@ -82,6 +89,9 @@ private:
 
   void renderPass(Render::CRenderContext &ctx, PHLMONITOR, float const &a);
   void renderBarTitle(const Vector2D &bufferSize, const float scale);
+  SP<Render::ITexture> iconTexture(const float scale);
+  float iconSize();
+  float iconSpace();
   void renderBarButtons(Render::CRenderContext &ctx, CBox *barBox, const float scale, const float a);
   void renderBarButtonsText(Render::CRenderContext &ctx, CBox *barBox, const float scale, const float a);
   void damageOnButtonHover();
@@ -95,7 +105,10 @@ private:
 
   void handleDownEvent(Event::SCallbackInfo &info, std::optional<ITouch::SDownEvent> touchEvent);
   void handleUpEvent(Event::SCallbackInfo &info);
+  std::string topEdgeShapeAt(PHLWINDOW window, const Vector2D &coords);
   bool startTopEdgeResize(Event::SCallbackInfo &info, PHLWINDOW window, const Vector2D &coords);
+  void updateTopEdgeCursor();
+  void clearTopEdgeCursor();
   void handleMovement();
   void keepTitlebarReachable();
   bool doButtonPress(Config::INTEGER barPadding, Config::INTEGER barButtonPadding, Config::INTEGER barHeight, Vector2D COORDS, bool BUTTONSRIGHT);
@@ -110,6 +123,7 @@ private:
   CHyprSignalListener m_pMouseMoveCallback;
 
   std::string m_szLastTitle;
+  std::string m_topEdgeShape;
 
   bool m_bDraggingThis = false;
   bool m_bTouchEv = false;

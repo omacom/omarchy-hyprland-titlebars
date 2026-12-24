@@ -1,0 +1,252 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-24.04
+    container: ghcr.io/archlinux/archlinux:latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          if ! grep -qw landlock /sys/kernel/security/lsm 2>/dev/null; then
+            sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf
+          fi
+          sed -i "1i Server = https://mirror.omarchy.org/\$repo/os/\$arch" /etc/pacman.d/mirrorlist
+          sed -i "/^\[core\]/i [omarchy]\nSigLevel = Optional TrustAll\nServer = https://pkgs.omarchy.org/edge/\$arch\n" /etc/pacman.conf
+          pacman -Syu --noconfirm --needed git base-devel cmake ninja pkgconf hyprland
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build plugin and check ELF ABI hygiene
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-release
+          syms=$(readelf -Ws build-release/titlebars.so)
+          if awk '$5 == "UNIQUE" { found = 1 } END { exit !found }' <<<"$syms"; then
+            echo "::error::UNIQUE symbols found in titlebars.so (-fno-gnu-unique broken)"
+            exit 1
+          fi
+
+  verify:
+    name: verify
+    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && 'namespace-profile-linux-amd64-16x32' || 'ubuntu-26.04' }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      SITE: https://nightly.omarchy.org
+      PREBUILT_QEMU_IMAGE: ghcr.io/omacom/omarchy-ci-qemu:latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Prepare edge VM image and QEMU container
+        run: |
+          set -euo pipefail
+          docker pull -q "$PREBUILT_QEMU_IMAGE" >/tmp/qemu-pull.log 2>&1 &
+          pull_pid=$!
+
+          curl -fsS --retry 3 -o /tmp/latest.json "$SITE/edge/latest.json"
+          jq -r '"Image: Omarchy \(.omarchy_version), kernel \(.kernel)"' /tmp/latest.json | tee -a "$GITHUB_STEP_SUMMARY"
+          sha=$(jq -r .vm.sha256 /tmp/latest.json)
+          unpacked=$(jq -r .vm.unpacked /tmp/latest.json)
+          url=$(jq -r .vm.url /tmp/latest.json)
+
+          download_image() {
+            local dest=$1
+            local -a curl_pids=()
+            mkdir -p "$dest"
+            if ! command -v aria2c >/dev/null 2>&1; then
+              sudo apt-get update -qq
+              sudo apt-get install -y -qq --no-install-recommends aria2
+            fi
+            for file in vmlinuz initrd cmdline vm-boot SHA256SUMS; do
+              curl -fsS --retry 3 -o "$dest/$file" "$unpacked$file" &
+              curl_pids+=("$!")
+            done
+            local started=$SECONDS
+            aria2c --quiet -x 16 -s 16 -d "$dest" -o base.qcow2 "$url"
+            for pid in "${curl_pids[@]}"; do
+              wait "$pid"
+            done
+            echo "Fetched $(stat -c %s "$dest/base.qcow2") bytes in $(( SECONDS - started )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+            (cd "$dest" && sha256sum -c SHA256SUMS && echo "$sha  base.qcow2" | sha256sum -c -)
+          }
+
+          if [[ -n ${NSC_CACHE_PATH:-} && -d $NSC_CACHE_PATH && -w $NSC_CACHE_PATH ]]; then
+            cache_root="$NSC_CACHE_PATH/omarchy-vm-edge"
+            cache_dir="$cache_root/$sha"
+            if [[ -f $cache_dir/.ready ]]; then
+              echo "Image cache hit ($sha)" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              mkdir -p "$cache_root"
+              stage=$(mktemp -d "$cache_root/.tmp.XXXXXX")
+              trap 'rm -rf "$stage"' EXIT
+              download_image "$stage"
+              touch "$stage/.ready"
+              if [[ ! -d $cache_dir ]]; then
+                mv "$stage" "$cache_dir" 2>/dev/null || rm -rf "$stage"
+              else
+                rm -rf "$stage"
+              fi
+              trap - EXIT
+              for entry in "$cache_root"/*; do
+                [[ -d $entry && $(basename "$entry") != "$sha" ]] && rm -rf "$entry"
+              done
+            fi
+            image_dir="$cache_dir"
+          else
+            image_dir="/dev/shm/image"
+            download_image "$image_dir"
+          fi
+
+          if wait "$pull_pid"; then
+            echo "QEMU_IMAGE=$PREBUILT_QEMU_IMAGE" >>"$GITHUB_ENV"
+            echo "QEMU_PREBUILT=1" >>"$GITHUB_ENV"
+          else
+            echo "QEMU_IMAGE=ghcr.io/archlinux/archlinux:latest" >>"$GITHUB_ENV"
+            echo "QEMU_PREBUILT=0" >>"$GITHUB_ENV"
+          fi
+          echo "IMAGE_DIR=$image_dir" >>"$GITHUB_ENV"
+
+      - name: Run tools/verify.py in edge VM
+        run: |
+          set -euo pipefail
+          sudo chmod 0666 /dev/kvm
+          smp=$(nproc)
+          ram_kb=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)
+          if (( ram_kb >= 24000000 )); then
+            mem=8G
+            tmpfs_size=4g
+          else
+            mem=4G
+            tmpfs_size=2g
+          fi
+
+          mkdir -p "$RUNNER_TEMP/verify-artifacts"
+          cat >"$RUNNER_TEMP/verify-in-vm.sh" <<'GUEST'
+          #!/bin/bash
+          set -euo pipefail
+          exec 3>&1 1>&2
+          dump_artifacts() {
+            local rc=$?
+            if [[ -d /tmp/verify-art ]]; then
+              tar -cf - -C /tmp/verify-art . >&3 || echo "warning: failed to pack /tmp/verify-art" >&2
+            fi
+            exit "$rc"
+          }
+          trap dump_artifacts EXIT
+
+          cd /tmp/titlebars-src
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+
+          for _ in $(seq 1 120); do
+            if hyprctl instances -j 2>/dev/null | python3 -c 'import sys,json; sys.exit(0 if len(json.load(sys.stdin)) == 1 else 1)' 2>/dev/null; then
+              break
+            fi
+            sleep 0.5
+          done
+          hyprctl instances -j | python3 -c 'import sys,json; d=json.load(sys.stdin); assert len(d) == 1, d'
+          omarchy-toggle-idle stay-awake >/dev/null 2>&1 || true
+
+          cmake -S . -B /tmp/titlebars-build -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="-O2 -Wp,-D_GLIBCXX_ASSERTIONS"
+          cmake --build /tmp/titlebars-build -j"$(nproc)"
+
+          run_start=$(date '+%Y-%m-%d %H:%M:%S')
+          if ! python3 tools/verify.py /tmp/titlebars-build/titlebars.so --artifacts /tmp/verify-art; then
+            echo "=== compositor.log ==="
+            tail -n 100 /tmp/verify-art/compositor.log || true
+            exit 1
+          fi
+
+          failed=$(systemctl --failed --no-legend)
+          if [[ -n $failed ]]; then
+            echo "Failed systemd units:"
+            echo "$failed"
+            exit 1
+          fi
+          dumps=$(coredumpctl --since "$run_start" --field=COREDUMP_PID list)
+          if [[ -n $dumps ]]; then
+            echo "Unexpected coredumps:"
+            coredumpctl list --since "$run_start" --no-pager
+            exit 1
+          fi
+          GUEST
+
+          docker run --rm --device /dev/kvm \
+            --tmpfs "/tmp:rw,nosuid,nodev,size=$tmpfs_size" \
+            -v "$PWD:/w:ro" -v "$RUNNER_TEMP:/s:ro" -v "$IMAGE_DIR:/image:ro" \
+            -v "$RUNNER_TEMP/verify-artifacts:/out" \
+            -e VM_STATE_DIR=/tmp -e SMP="$smp" -e MEM="$mem" \
+            -e QEMU_PREBUILT="$QEMU_PREBUILT" \
+            "$QEMU_IMAGE" bash -euo pipefail -c '
+              if [[ $QEMU_PREBUILT != "1" ]]; then
+                if ! grep -qw landlock /sys/kernel/security/lsm 2>/dev/null; then
+                  sed -i "/^\[options\]/a DisableSandbox" /etc/pacman.conf
+                fi
+                sed -i "1i Server = https://mirror.omarchy.org/\$repo/os/\$arch" /etc/pacman.d/mirrorlist
+                pacman -Syu --noconfirm --needed qemu-system-x86 qemu-img openssh >/dev/null
+              fi
+              # Use standard VGA (bochs-drm, primary card0 only) so nested Hyprland
+              # allocates GBM buffers without a host VirGL GPU; virtio-vga without
+              # VirGL exposes renderD128 where dumb-buffer allocation returns EACCES.
+              if ! grep -Fq -- "-device virtio-vga" /image/vm-boot; then
+                echo "vm-boot no longer contains -device virtio-vga" >&2
+                exit 1
+              fi
+              sed "s/-device virtio-vga/-device VGA/" /image/vm-boot >/tmp/vm-boot-vga
+              rc=0
+              tar -cf - --exclude=.git -C /w . -C /s verify-in-vm.sh \
+                | bash /tmp/vm-boot-vga /image "rm -rf /tmp/titlebars-src && mkdir -p /tmp/titlebars-src && tar -xf - -C /tmp/titlebars-src && bash /tmp/titlebars-src/verify-in-vm.sh" \
+                >/tmp/verify-art.tar || rc=$?
+              if [[ -s /tmp/verify-art.tar ]]; then
+                tar -xf /tmp/verify-art.tar -C /out || echo "warning: failed to extract verify artifacts" >&2
+                chmod -R a+rX /out || true
+              fi
+              exit "$rc"
+            '
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: failure()
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          name: verify-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/verify-artifacts/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  verify-lockfile:
+    name: verify-lockfile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/gh-actions-lock@verify/v0.5.1
