@@ -18,6 +18,9 @@
 
 #include <hyprutils/string/VarList.hpp>
 
+#include <fontconfig/fontconfig.h>
+#include <pango/pangocairo.h>
+
 #include <algorithm>
 #include <format>
 #include <utility>
@@ -60,6 +63,15 @@ static void onPreConfigReload() {
   omarchyAppCacheInvalidate();
 }
 
+// Fontconfig and Pango read the fonts there are once, so one installed since
+// Hyprland started, by the theme that just set bar_text_font, needs a fresh look.
+static void refreshFonts() {
+  if (FcConfigUptoDate(nullptr))
+    return;
+  FcInitReinitialize();
+  pango_cairo_font_map_set_default(nullptr);
+}
+
 static void onConfigReloaded() {
   if (!g_pOmarchyFloatingGlobalState)
     return;
@@ -69,6 +81,7 @@ static void onConfigReloaded() {
   g_pOmarchyFloatingGlobalState->prevButtons.clear();
   g_pOmarchyFloatingGlobalState->buttonsTouched = false;
   g_pOmarchyFloatingGlobalState->images.clear();
+  refreshFonts();
 
   for (auto &b : g_pOmarchyFloatingGlobalState->bars) {
     if (const auto bar = b.lock())
