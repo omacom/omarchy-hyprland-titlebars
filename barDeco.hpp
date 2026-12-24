@@ -111,7 +111,7 @@ private:
   void clearTopEdgeCursor();
   void handleMovement();
   void keepTitlebarReachable();
-  bool doButtonPress(Config::INTEGER barPadding, Config::INTEGER barButtonPadding, Config::INTEGER barHeight, Vector2D COORDS, bool BUTTONSRIGHT);
+  std::optional<std::string> buttonCommandAt(Config::INTEGER barPadding, Config::INTEGER barButtonPadding, Config::INTEGER barHeight, Vector2D COORDS, bool BUTTONSRIGHT);
 
   CBox assignedBoxGlobal();
 

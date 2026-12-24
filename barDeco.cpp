@@ -263,6 +263,12 @@ void COmarchyFloatingHyprBar::handleDownEvent(Event::SCallbackInfo &info, const 
     return;
   }
 
+  const auto button = buttonCommandAt(BARPADDING, BARBUTTONPADDING, HEIGHT, COORDS, BUTTONSRIGHT);
+  // Only buttons can act independently of the pointer. The existing touch
+  // drag path uses Hyprland's mouse-driven drag controller.
+  if (isTouch && !button && !inputIsValid())
+    return;
+
   m_bTouchEv = isTouch;
   m_touchId = touchId.value_or(0);
 
@@ -275,8 +281,10 @@ void COmarchyFloatingHyprBar::handleDownEvent(Event::SCallbackInfo &info, const 
   info.cancelled = true;
   m_bCancelledDown = true;
 
-  if (doButtonPress(BARPADDING, BARBUTTONPADDING, HEIGHT, COORDS, BUTTONSRIGHT))
+  if (button) {
+    Config::Supplementary::executor()->spawn(windowCommand(*button, PWINDOW));
     return;
+  }
 
   if (!ON_DOUBLE_CLICK.empty() &&
       std::chrono::duration_cast<std::chrono::milliseconds>(Time::steadyNow() - m_lastMouseDown).count() < 400 /* Arbitrary delay I found suitable */) {
@@ -464,8 +472,8 @@ void COmarchyFloatingHyprBar::keepTitlebarReachable() {
   LOG(Log::DEBUG, "[hyprbars] Moved {:x} to keep its titlebar reachable", (uintptr_t)window.get());
 }
 
-bool COmarchyFloatingHyprBar::doButtonPress(Config::INTEGER barPadding, Config::INTEGER barButtonPadding, Config::INTEGER barHeight, Vector2D COORDS,
-                                            const bool BUTTONSRIGHT) {
+std::optional<std::string> COmarchyFloatingHyprBar::buttonCommandAt(Config::INTEGER barPadding, Config::INTEGER barButtonPadding,
+                                                                   Config::INTEGER barHeight, Vector2D COORDS, const bool BUTTONSRIGHT) {
   // check if on a button
   const auto BARBUF = Vector2D{(int)assignedBoxGlobal().w, barHeight};
   const auto visibleCount = getVisibleButtonCount(barButtonPadding, barPadding, BARBUF, 1.0f);
@@ -475,15 +483,12 @@ bool COmarchyFloatingHyprBar::doButtonPress(Config::INTEGER barPadding, Config::
     auto &b = g_pOmarchyFloatingGlobalState->buttons[i];
     Vector2D currentPos = Vector2D{(BUTTONSRIGHT ? BARBUF.x - b.size - offset : offset), (BARBUF.y - b.size) / 2.0}.floor();
 
-    if (VECINRECT(COORDS, currentPos.x, currentPos.y, currentPos.x + b.size, currentPos.y + b.size)) {
-      // hit on close
-      Config::Supplementary::executor()->spawn(windowCommand(b.cmd, m_pWindow.lock()));
-      return true;
-    }
+    if (VECINRECT(COORDS, currentPos.x, currentPos.y, currentPos.x + b.size, currentPos.y + b.size))
+      return b.cmd;
 
     offset += barButtonPadding + b.size;
   }
-  return false;
+  return std::nullopt;
 }
 
 void COmarchyFloatingHyprBar::renderBarTitle(const Vector2D &bufferSize, const float scale) {
