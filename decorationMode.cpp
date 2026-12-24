@@ -92,12 +92,19 @@ struct SClientSideAnswer {
 };
 }
 
-static void restoreAnswer(CXDGDecoration* decoration) {
+static void restoreAnswer(CXDGDecoration* decoration, const SP<CXDGSurfaceResource>& xdgSurface = nullptr) {
   auto& handler = decoration->m_resource->requests.setMode;
   if (auto* const answer = handler.target<SClientSideAnswer>()) {
     // Moved out first: assigning over the handler destroys the answer.
     auto original = std::move(answer->original);
     handler = std::move(original);
+
+    // When the bar returns, let Hyprland answer the same request again.
+    // Unloading removes the bar entirely, so leave the client's frame alone.
+    if (xdgSurface && decoration->mostRecentlySent == ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE) {
+      handler(decoration->m_resource.get(), ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
+      xdgSurface->scheduleConfigure();
+    }
   }
 }
 
@@ -108,7 +115,7 @@ void omarchyAnswerClientDecorations(PHLWINDOW window, bool answer) {
     return;
 
   if (!answer) {
-    restoreAnswer(decoration);
+    restoreAnswer(decoration, xdgSurface);
     return;
   }
 

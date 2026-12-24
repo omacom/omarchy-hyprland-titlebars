@@ -34,7 +34,7 @@ static void global(void *data, struct wl_registry *registry, uint32_t name, cons
 
 static void removed(void *data, struct wl_registry *registry, uint32_t name) {}
 
-int main(void) {
+int main(int argc, char **argv) {
   struct wl_display *display = wl_display_connect(NULL);
   if (!display)
     return 1;
@@ -75,6 +75,17 @@ int main(void) {
   wl_surface_commit(surface);
   if (wl_display_roundtrip(display) < 0)
     return 7;
+
+  // Let the verifier measure the same mapped window between requests.
+  if (argc == 2 && !strcmp(argv[1], "--switch")) {
+    char mode;
+    while (read(STDIN_FILENO, &mode, 1) == 1) {
+      zxdg_toplevel_decoration_v1_set_mode(decoration, mode == 'c' ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE : ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+      wl_surface_commit(surface);
+      if (wl_display_roundtrip(display) < 0)
+        return 10;
+    }
+  }
 
   // Destroy the toplevel before its decoration object so the compositor's
   // xdg-decoration map still holds the destroyed toplevel resource when the
