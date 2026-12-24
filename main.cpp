@@ -237,6 +237,10 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
       makeShared<Config::Values::CBoolValue>("plugin:hyprbars:icon_on_hover", "Whether to use an icon on hover of the buttons", false);
   state->config.onDoubleClick =
       makeShared<Config::Values::CStringValue>("plugin:hyprbars:on_double_click", "Action to execute on double click of the bar", "");
+  state->config.glassTag = makeShared<Config::Values::CStringValue>(
+      "plugin:hyprbars:glass_tag", "Windows with this tag get a frosted-glass bar; empty draws every bar solid", "transparent-window");
+  state->config.glassOpacity =
+      makeShared<Config::Values::CFloatValue>("plugin:hyprbars:glass_opacity", "Opacity of bar_color on a frosted-glass bar", 0.6F);
   state->config.workspaceTag =
       makeShared<Config::Values::CStringValue>("plugin:hyprbars:workspace_tag", "Restrict bars to windows with this tag", "");
 
@@ -263,6 +267,8 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
       state->config.buttonBorderColor,
       state->config.enabled,
       state->config.workspaceTag,
+      state->config.glassTag,
+      state->config.glassOpacity,
       state->config.iconOnHover,
       state->config.onDoubleClick,
   };

@@ -26,6 +26,8 @@ These are in addition to the upstream `plugin.hyprbars` titlebar settings.
 | `bar_app_icon` | false | Shows the app's icon in the titlebar, with the title or on its own when `bar_title_enabled` is false. Unclaimed `org.omarchy.*` windows fall back to the `omarchy` icon; windows without an icon stay blank. |
 | `bar_color_inactive` | transparent | Inactive titlebar color; transparent falls back to `bar_color`. |
 | `workspace_tag` | empty | When set, titlebars apply only to floating windows with this tag. Removing the tag or tiling the window immediately releases titlebar space. |
+| `glass_tag` | `transparent-window` | Windows with this tag, the ones Omarchy makes see-through, get a bar of frosted glass: `bar_color` at `glass_opacity` over a blur of what is behind it, with button faces and borders left out so they don't sit on the glass as solid squares. Empty draws every bar solid. |
+| `glass_opacity` | 0.6 | Opacity of `bar_color` on a glass bar. |
 
 ## Following a window's own decorations
 
@@ -70,6 +72,10 @@ hl.plugin.hyprbars.add_button({
 ```
 
 The shapes share one frame, half the button's size, and one stroke, a twentieth of it, laid out in whole physical pixels at every monitor scale. `tile` is the `maximize` square split into a master pane and a stack of two. `icon` stays required: it is what a shape this build doesn't know falls back to, and what an older build shows.
+
+## Glass
+
+A see-through window under a solid bar looks like two different things stacked. Windows that carry `glass_tag` get a bar of frosted glass instead, blurred with the same `decoration:blur` settings as the window, so the bar and the window read as one pane. Their buttons draw only their symbol and the hover highlight. The blur needs `decoration:blur:enabled`; without it the bar is just translucent.
 
 ## Button hover
 

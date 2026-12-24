@@ -5,6 +5,8 @@
 #include <hyprland/src/render/Renderer.hpp>
 #include "barDeco.hpp"
 
+#include <algorithm>
+
 using namespace Render::GL;
 
 COmarchyFloatingBarPassElement::COmarchyFloatingBarPassElement(const COmarchyFloatingBarPassElement::SBarData &data_) : data(data_) { ; }
@@ -33,8 +35,11 @@ bool COmarchyFloatingBarPassElement::needsLiveBlur(Render::CRenderContext &ctx) 
   // this agrees with renderPass on whether the bar blurs.
   CHyprColor color = deco->m_cRealBarColor ? deco->m_cRealBarColor->value()
                                            : deco->m_bForcedBarColor.value_or(CHyprColor{static_cast<uint64_t>(g_pOmarchyFloatingGlobalState->config.barColor->value())});
+  const bool GLASSY = deco->glassy();
+  if (GLASSY)
+    color.a *= std::clamp(g_pOmarchyFloatingGlobalState->config.glassOpacity->value(), 0.F, 1.F);
   color.a *= data.a;
-  const bool SHOULDBLUR = g_pOmarchyFloatingGlobalState->config.barBlur->value() && *PENABLEBLURGLOBAL && color.a < 1.F;
+  const bool SHOULDBLUR = (g_pOmarchyFloatingGlobalState->config.barBlur->value() || GLASSY) && *PENABLEBLURGLOBAL && !ctx.m_renderingSnapshot && color.a < 1.F;
 
   return SHOULDBLUR;
 }
