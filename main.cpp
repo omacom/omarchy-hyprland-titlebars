@@ -15,6 +15,8 @@
 #include <hyprland/src/config/lua/bindings/LuaBindingsInternal.hpp>
 #include <hyprland/src/config/lua/types/LuaConfigColor.hpp>
 #include <hyprland/src/state/MonitorState.hpp>
+#include <hyprland/src/managers/input/InputManager.hpp>
+#include <hyprland/src/input/Keys.hpp>
 
 #include <hyprutils/string/VarList.hpp>
 
@@ -88,6 +90,38 @@ static void onUpdateWindowRules(PHLWINDOW window) {
   }
 }
 
+// Reads an optional string field of the add_button table into out, leaving it
+// as it is when the field is missing. False when the field isn't a string.
+static bool optionalLuaString(lua_State *L, const char *field, std::string &out) {
+  lua_getfield(L, 1, field);
+  const int type = lua_type(L, -1);
+  if (type == LUA_TSTRING)
+    out = lua_tostring(L, -1);
+  lua_pop(L, 1);
+  return type == LUA_TNIL || type == LUA_TSTRING;
+}
+
+bool SOmarchyFloatingGlobalState::altIsHeld() { return static_cast<bool>(g_pInputManager->getModsFromAllKBs() & Input::HL_MODIFIER_ALT); }
+
+// Key events precede modifier updates. Check once after the input batch.
+static void onKey() {
+  // A newer check replaces a pending one, which then never runs.
+  g_pOmarchyFloatingGlobalState->listeners.altCheck = g_pEventLoopManager->doLaterLock([] {
+    const bool HELD = SOmarchyFloatingGlobalState::altIsHeld();
+    if (HELD == g_pOmarchyFloatingGlobalState->altHeld)
+      return;
+
+    g_pOmarchyFloatingGlobalState->altHeld = HELD;
+    if (std::ranges::none_of(g_pOmarchyFloatingGlobalState->buttons, [](const auto &b) { return b.hasAlt(); }))
+      return;
+
+    for (auto &b : g_pOmarchyFloatingGlobalState->bars) {
+      if (const auto bar = b.lock())
+        bar->damageEntire();
+    }
+  });
+}
+
 int newOmarchyFloatingLuaButton(lua_State *L) {
   if (!g_pOmarchyFloatingGlobalState)
     return Config::Lua::Bindings::Internal::configError(L, "add_button: plugin is not initialized");
@@ -95,7 +129,8 @@ int newOmarchyFloatingLuaButton(lua_State *L) {
   g_pOmarchyFloatingGlobalState->buttonsTouched = true;
 
   if (!lua_istable(L, 1))
-    return Config::Lua::Bindings::Internal::configError(L, "add_button: expected a table { bg_color, fg_color, size, icon, shape, action }");
+    return Config::Lua::Bindings::Internal::configError(
+        L, "add_button: expected a table { bg_color, fg_color, size, icon, shape, action, alt_icon, alt_shape, alt_action }");
 
   SOmarchyFloatingHyprButton button;
 
@@ -150,17 +185,8 @@ int newOmarchyFloatingLuaButton(lua_State *L) {
     button.icon = lua_tostring(L, -1);
   }
 
-  {
-    Hyprutils::Utils::CScopeGuard x([L] { lua_pop(L, 1); });
-
-    lua_getfield(L, 1, "shape");
-
-    if (!lua_isnil(L, -1) && lua_type(L, -1) != LUA_TSTRING)
-      return Config::Lua::Bindings::Internal::configError(L, "add_button: shape must be a string");
-
-    if (lua_type(L, -1) == LUA_TSTRING)
-      button.shape = lua_tostring(L, -1);
-  }
+  if (!optionalLuaString(L, "shape", button.shape))
+    return Config::Lua::Bindings::Internal::configError(L, "add_button: shape must be a string");
 
   {
     Hyprutils::Utils::CScopeGuard x([L] { lua_pop(L, 1); });
@@ -172,6 +198,13 @@ int newOmarchyFloatingLuaButton(lua_State *L) {
 
     button.cmd = lua_tostring(L, -1);
   }
+
+  if (!optionalLuaString(L, "alt_action", button.altCmd))
+    return Config::Lua::Bindings::Internal::configError(L, "add_button: alt_action must be a string");
+  if (!optionalLuaString(L, "alt_icon", button.altIcon))
+    return Config::Lua::Bindings::Internal::configError(L, "add_button: alt_icon must be a string");
+  if (!optionalLuaString(L, "alt_shape", button.altShape))
+    return Config::Lua::Bindings::Internal::configError(L, "add_button: alt_shape must be a string");
 
   g_pOmarchyFloatingGlobalState->buttons.push_back(std::move(button));
 
@@ -275,11 +308,13 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
   if (!HyprlandAPI::addLuaFunction(OMARCHY_FLOATING_PHANDLE, "hyprbars", "add_button", ::newOmarchyFloatingLuaButton))
     throw std::runtime_error("[hb] Failed to register hyprbars.add_button");
 
+  state->altHeld = SOmarchyFloatingGlobalState::altIsHeld();
   g_pOmarchyFloatingGlobalState = std::move(state);
   g_pOmarchyFloatingGlobalState->nobarRuleIdx = Desktop::Rule::windowEffects()->registerEffect("hyprbars:no_bar");
   g_pOmarchyFloatingGlobalState->barColorRuleIdx = Desktop::Rule::windowEffects()->registerEffect("hyprbars:bar_color");
   g_pOmarchyFloatingGlobalState->titleColorRuleIdx = Desktop::Rule::windowEffects()->registerEffect("hyprbars:title_color");
 
+  g_pOmarchyFloatingGlobalState->listeners.key = Event::bus()->m_events.input.keyboard.key.listen([](IKeyboard::SKeyEvent, Event::SCallbackInfo &) { onKey(); });
   g_pOmarchyFloatingGlobalState->listeners.windowOpen = Event::bus()->m_events.window.open.listen([](PHLWINDOW w) { onNewWindow(w); });
   g_pOmarchyFloatingGlobalState->listeners.windowUpdateRules = Event::bus()->m_events.window.updateRules.listen([](PHLWINDOW w) { onUpdateWindowRules(w); });
   g_pOmarchyFloatingGlobalState->listeners.preConfigReload = Event::bus()->m_events.config.preReload.listen([] { onPreConfigReload(); });
