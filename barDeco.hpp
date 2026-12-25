@@ -100,13 +100,14 @@ private:
   void damageOnButtonHover();
 
   bool inputIsValid();
+  bool inputIsValid(const Vector2D &pos);
   void onMouseButton(Event::SCallbackInfo &info, IPointer::SButtonEvent e);
   void onTouchDown(Event::SCallbackInfo &info, ITouch::SDownEvent e);
   void onTouchUp(Event::SCallbackInfo &info, ITouch::SUpEvent e);
   void onMouseMove(Vector2D coords);
   void onTouchMove(Event::SCallbackInfo &info, ITouch::SMotionEvent e);
 
-  void handleDownEvent(Event::SCallbackInfo &info, std::optional<ITouch::SDownEvent> touchEvent);
+  void handleDownEvent(Event::SCallbackInfo &info, const Vector2D &globalPos, std::optional<int32_t> touchId = std::nullopt);
   void handleUpEvent(Event::SCallbackInfo &info);
   std::string topEdgeShapeAt(PHLWINDOW window, const Vector2D &coords);
   bool startTopEdgeResize(Event::SCallbackInfo &info, PHLWINDOW window, const Vector2D &coords);
@@ -138,7 +139,7 @@ private:
 
   SButtonLayout buttonLayout();
   int buttonAt(const SButtonLayout &layout, const Vector2D &coords);
-  bool doButtonPress(const Vector2D &coords);
+  std::optional<std::string> buttonCommandAt(const Vector2D &coords);
 
   CBox assignedBoxGlobal();
 
