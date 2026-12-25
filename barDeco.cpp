@@ -553,11 +553,20 @@ float COmarchyFloatingHyprBar::iconSpace() {
   return SIZE > 0 ? SIZE + std::round(g_pOmarchyFloatingGlobalState->config.barPadding->value() * 0.6) : 0;
 }
 
+// More than any icon or bar needs, and little enough to read while drawing.
+static constexpr size_t MAX_IMAGE_BYTES = 8 << 20;
+
 // An SVG that fills whatever size it is drawn at, where it would otherwise keep
 // its proportions and leave the rest of the bar bare.
 static std::string stretchedSVG(const std::string &path) {
+  // read() notes a failing disk on the stream, where a stream iterator throws,
+  // which here would end the session.
   std::ifstream file(path, std::ios::binary);
-  std::string svg{std::istreambuf_iterator<char>(file), {}};
+  std::string svg(MAX_IMAGE_BYTES, '\0');
+  file.read(svg.data(), svg.size());
+  if (file.bad())
+    return "";
+  svg.resize(file.gcount());
 
   const auto TAG = svg.find("<svg");
   const auto END = TAG == std::string::npos ? TAG : svg.find('>', TAG);
@@ -589,6 +598,9 @@ static SP<Render::ITexture> loadImage(const std::string &path, const int width, 
   // Only a regular file: opening a FIFO would hang the compositor.
   std::error_code error;
   if (!std::filesystem::is_regular_file(path, error))
+    return nullptr;
+  const auto BYTES = std::filesystem::file_size(path, error);
+  if (error || BYTES > MAX_IMAGE_BYTES)
     return nullptr;
 
   const Vector2D SIZE{width, height};
@@ -1049,7 +1061,7 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
       title = PWINDOW->metadata().title();
     if (FOCUSED != m_bTitleFocused) {
       m_bTitleFocused = FOCUSED;
-      m_bTitleColorChanged = true;
+      m_bTitleColorChanged |= !m_bForcedTitleColor && configColor(g_pOmarchyFloatingGlobalState->config.inactiveTextColor->value()).a > 0;
     }
     if (m_szLastTitle != title || m_bWindowSizeChanged || m_bTitleColorChanged || ICONCHANGED)
       m_titleTexByScale.clear();
