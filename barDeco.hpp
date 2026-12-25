@@ -99,12 +99,11 @@ private:
   void onMouseButton(Event::SCallbackInfo &info, IPointer::SButtonEvent e);
   void onTouchDown(Event::SCallbackInfo &info, ITouch::SDownEvent e);
   void onTouchUp(Event::SCallbackInfo &info, ITouch::SUpEvent e);
-  void onTouchCancel(Event::SCallbackInfo &info, ITouch::SCancelEvent e);
   void onMouseMove(Vector2D coords);
   void onTouchMove(Event::SCallbackInfo &info, ITouch::SMotionEvent e);
 
-  void handleDownEvent(Event::SCallbackInfo &info, std::optional<ITouch::SDownEvent> touchEvent);
-  void handleUpEvent(Event::SCallbackInfo &info);
+  void handleDownEvent(Event::SCallbackInfo &info, const Vector2D &coords, const ITouch::SDownEvent *touch = nullptr);
+  void handleUpEvent(Event::SCallbackInfo *info = nullptr);
   std::string topEdgeShapeAt(PHLWINDOW window, const Vector2D &coords);
   bool startTopEdgeResize(Event::SCallbackInfo &info, PHLWINDOW window, const Vector2D &coords);
   void updateTopEdgeCursor();
@@ -119,6 +118,7 @@ private:
   CHyprSignalListener m_pTouchDownCallback;
   CHyprSignalListener m_pTouchUpCallback;
   CHyprSignalListener m_pTouchCancelCallback;
+  CHyprSignalListener m_pTouchDestroyCallback;
 
   CHyprSignalListener m_pTouchMoveCallback;
   CHyprSignalListener m_pMouseMoveCallback;
@@ -129,7 +129,6 @@ private:
   bool m_bDraggingThis = false;
   bool m_bTouchEv = false;
   bool m_bDragPending = false;
-  bool m_bCancelledDown = false;
   int m_touchId = 0;
   PHLMONITORREF m_touchMonitor;
   Vector2D m_touchDownPos;

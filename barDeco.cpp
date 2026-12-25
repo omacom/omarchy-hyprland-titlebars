@@ -79,7 +79,6 @@ COmarchyFloatingHyprBar::COmarchyFloatingHyprBar(PHLWINDOW pWindow) : IHyprWindo
       Event::bus()->m_events.input.mouse.button.listen([&](IPointer::SButtonEvent e, Event::SCallbackInfo &info) { onMouseButton(info, e); });
   m_pTouchDownCallback = Event::bus()->m_events.input.touch.down.listen([&](ITouch::SDownEvent e, Event::SCallbackInfo &info) { onTouchDown(info, e); });
   m_pTouchUpCallback = Event::bus()->m_events.input.touch.up.listen([&](ITouch::SUpEvent e, Event::SCallbackInfo &info) { onTouchUp(info, e); });
-  m_pTouchCancelCallback = Event::bus()->m_events.input.touch.cancel.listen([&](ITouch::SCancelEvent e, Event::SCallbackInfo &info) { onTouchCancel(info, e); });
 
   // move events
   m_pTouchMoveCallback = Event::bus()->m_events.input.touch.motion.listen([&](ITouch::SMotionEvent e, Event::SCallbackInfo &info) { onTouchMove(info, e); });
@@ -93,8 +92,12 @@ COmarchyFloatingHyprBar::COmarchyFloatingHyprBar(PHLWINDOW pWindow) : IHyprWindo
 COmarchyFloatingHyprBar::~COmarchyFloatingHyprBar() {
   clearTopEdgeCursor();
   if (g_pOmarchyFloatingGlobalState) {
-    if (g_pOmarchyFloatingGlobalState->activeTouchOwner == this)
-      g_pOmarchyFloatingGlobalState->activeTouchOwner = nullptr;
+    if (g_pOmarchyFloatingGlobalState->pressOwner == this) {
+      g_pOmarchyFloatingGlobalState->pressOwner = nullptr;
+      const auto window = m_pWindow.lock();
+      if (m_bDraggingThis && validMapped(window) && g_layoutManager->dragController()->target() == window->layoutTarget())
+        g_layoutManager->endDragTarget();
+    }
     std::erase(g_pOmarchyFloatingGlobalState->bars, m_self);
   }
 }
@@ -168,22 +171,27 @@ void COmarchyFloatingHyprBar::onMouseButton(Event::SCallbackInfo &info, IPointer
   if (e.button != BTN_LEFT)
     return;
 
-  if (e.state != WL_POINTER_BUTTON_STATE_PRESSED) {
-    // A titlebar drag can finish over a panel or another surface.
-    if (m_bDraggingThis || m_bCancelledDown || m_bDragPending)
-      handleUpEvent(info);
+  if (const auto owner = g_pOmarchyFloatingGlobalState->pressOwner) {
+    // Letting a mouse click through would end Hyprland's drag under the finger.
+    if (owner->m_bTouchEv)
+      info.cancelled = true;
+    else if (owner == this && e.state == WL_POINTER_BUTTON_STATE_RELEASED)
+      handleUpEvent(&info);
     return;
   }
+
+  if (e.state != WL_POINTER_BUTTON_STATE_PRESSED)
+    return;
 
   if (!inputIsValid())
     return;
 
-  handleDownEvent(info, std::nullopt);
+  handleDownEvent(info, cursorRelativeToBar());
 }
 
 void COmarchyFloatingHyprBar::onTouchDown(Event::SCallbackInfo &info, ITouch::SDownEvent e) {
-  // Don't start another grab while any titlebar already owns an active touch.
-  if (m_bTouchEv || m_bDraggingThis || (g_pOmarchyFloatingGlobalState && g_pOmarchyFloatingGlobalState->activeTouchOwner))
+  // A mouse press that reached a client must still get its release.
+  if (g_pOmarchyFloatingGlobalState->pressOwner || g_pInputManager->hasHeldButtons())
     return;
 
   const auto PWINDOW = m_pWindow.lock();
@@ -192,24 +200,17 @@ void COmarchyFloatingHyprBar::onTouchDown(Event::SCallbackInfo &info, ITouch::SD
   if (!GLOBAL || !inputIsValid(*GLOBAL))
     return;
 
-  handleDownEvent(info, e);
+  m_touchMonitor = PMONITOR;
+  m_touchDownPos = *GLOBAL;
+  handleDownEvent(info, *GLOBAL - assignedBoxGlobal().pos(), &e);
 }
 
 void COmarchyFloatingHyprBar::onTouchUp(Event::SCallbackInfo &info, ITouch::SUpEvent e) {
   // A tap on a button, or a double tap, leaves no drag pending, and its press
   // was taken all the same: left armed, the bar would swallow the release of
   // the next mouse click in the window.
-  if (!m_bTouchEv || e.touchID != m_touchId || !(m_bDragPending || m_bCancelledDown || m_bDraggingThis))
-    return;
-
-  handleUpEvent(info);
-}
-
-void COmarchyFloatingHyprBar::onTouchCancel(Event::SCallbackInfo &info, ITouch::SCancelEvent e) {
-  if (!m_bTouchEv || e.touchID != m_touchId || !(m_bDragPending || m_bCancelledDown || m_bDraggingThis))
-    return;
-
-  handleUpEvent(info);
+  if (m_bTouchEv && e.touchID == m_touchId)
+    handleUpEvent(&info);
 }
 
 void COmarchyFloatingHyprBar::onMouseMove(Vector2D coords) {
@@ -218,7 +219,7 @@ void COmarchyFloatingHyprBar::onMouseMove(Vector2D coords) {
   damageOnButtonHover();
   updateTopEdgeCursor();
 
-  if (!m_bDragPending || m_bTouchEv || !validMapped(m_pWindow) || m_touchId != 0)
+  if (!m_bDragPending || m_bTouchEv || !validMapped(m_pWindow))
     return;
 
   m_bDragPending = false;
@@ -226,19 +227,21 @@ void COmarchyFloatingHyprBar::onMouseMove(Vector2D coords) {
 }
 
 void COmarchyFloatingHyprBar::onTouchMove(Event::SCallbackInfo &info, ITouch::SMotionEvent e) {
-  if (!m_bTouchEv || !(m_bDragPending || m_bDraggingThis) || !validMapped(m_pWindow) || e.touchID != m_touchId)
+  if (!m_bTouchEv || e.touchID != m_touchId)
     return;
 
-  const auto PWINDOW = m_pWindow.lock();
+  info.cancelled = true;
+  if (!(m_bDragPending || m_bDraggingThis) || !validMapped(m_pWindow))
+    return;
+
   auto monitor = m_touchMonitor.lock();
   if (!monitor)
-    monitor = PWINDOW ? PWINDOW->m_monitor.lock() : Desktop::focusState()->monitor();
+    monitor = m_pWindow.lock()->m_monitor.lock();
 
   const auto GLOBAL = touchGlobalPos(monitor, e.pos);
   if (!GLOBAL)
     return;
 
-  info.cancelled = true;
   m_lastTouchPos = *GLOBAL;
 
   if (m_bDragPending && !m_bDraggingThis) {
@@ -257,32 +260,8 @@ void COmarchyFloatingHyprBar::onTouchMove(Event::SCallbackInfo &info, ITouch::SM
   }
 }
 
-void COmarchyFloatingHyprBar::handleDownEvent(Event::SCallbackInfo &info, std::optional<ITouch::SDownEvent> touchEvent) {
-  m_bTouchEv = touchEvent.has_value();
-  if (m_bTouchEv)
-    m_touchId = touchEvent.value().touchID;
-
+void COmarchyFloatingHyprBar::handleDownEvent(Event::SCallbackInfo &info, const Vector2D &COORDS, const ITouch::SDownEvent *touch) {
   const auto PWINDOW = m_pWindow.lock();
-
-  auto COORDS = cursorRelativeToBar();
-  if (m_bTouchEv) {
-    ITouch::SDownEvent e = touchEvent.value();
-    const auto PMONITOR = monitorForTouch(e.device, PWINDOW ? PWINDOW->m_monitor.lock() : nullptr);
-    const auto GLOBAL = touchGlobalPos(PMONITOR, e.pos);
-    if (!GLOBAL) {
-      m_bTouchEv = false;
-      m_touchId = 0;
-      m_touchMonitor.reset();
-      return;
-    }
-    m_touchMonitor = PMONITOR;
-    m_touchDownPos = *GLOBAL;
-    m_lastTouchPos = *GLOBAL;
-    if (g_pOmarchyFloatingGlobalState)
-      g_pOmarchyFloatingGlobalState->activeTouchOwner = this;
-    COORDS = *GLOBAL - assignedBoxGlobal().pos();
-  }
-
   const auto HEIGHT = g_pOmarchyFloatingGlobalState->config.barHeight->value();
   const auto BARBUTTONPADDING = g_pOmarchyFloatingGlobalState->config.barButtonPadding->value();
   const auto BARPADDING = g_pOmarchyFloatingGlobalState->config.barPadding->value();
@@ -294,24 +273,24 @@ void COmarchyFloatingHyprBar::handleDownEvent(Event::SCallbackInfo &info, std::o
   // Hyprland measures its border resize band from the window's content, so for
   // a titled window the band sits under the bar and the edge above the bar
   // never resizes. A press in the band at the bar's top starts that resize here.
-  if (!m_bTouchEv && startTopEdgeResize(info, PWINDOW, COORDS))
+  if (!touch && startTopEdgeResize(info, PWINDOW, COORDS))
     return;
 
-  if (!VECINRECT(COORDS, 0, 0, assignedBoxGlobal().w, HEIGHT - 1)) {
+  if (!VECINRECT(COORDS, 0, 0, assignedBoxGlobal().w, HEIGHT - 1))
+    return;
 
-    if (m_bDraggingThis) {
-      g_layoutManager->endDragTarget();
-      LOG(Log::DEBUG, "[hyprbars] Dragging ended on {:x}", (uintptr_t)PWINDOW.get());
+  if (touch) {
+    m_bTouchEv = true;
+    m_touchId = touch->touchID;
+
+    // Hyprland 0.57 forwards cancellation on the device but never emits input.touch.cancel.
+    if (touch->device) {
+      m_pTouchCancelCallback = touch->device->m_touchEvents.cancel.listen([this](ITouch::SCancelEvent e) {
+        if (e.touchID == m_touchId)
+          handleUpEvent();
+      });
+      m_pTouchDestroyCallback = touch->device->m_events.destroy.listen([this] { handleUpEvent(); });
     }
-
-    m_bDraggingThis = false;
-    m_bDragPending = false;
-    m_bTouchEv = false;
-    m_touchId = 0;
-    m_touchMonitor.reset();
-    if (g_pOmarchyFloatingGlobalState && g_pOmarchyFloatingGlobalState->activeTouchOwner == this)
-      g_pOmarchyFloatingGlobalState->activeTouchOwner = nullptr;
-    return;
   }
 
   if (Desktop::focusState()->window() != PWINDOW)
@@ -321,7 +300,7 @@ void COmarchyFloatingHyprBar::handleDownEvent(Event::SCallbackInfo &info, std::o
     Desktop::windowState()->raise(PWINDOW);
 
   info.cancelled = true;
-  m_bCancelledDown = true;
+  g_pOmarchyFloatingGlobalState->pressOwner = this;
 
   if (doButtonPress(BARPADDING, BARBUTTONPADDING, HEIGHT, COORDS, BUTTONSRIGHT))
     return;
@@ -427,21 +406,21 @@ bool COmarchyFloatingHyprBar::startTopEdgeResize(Event::SCallbackInfo &info, PHL
   // The press never reaches Hyprland, so neither does the release: the up
   // handler ends the resize the way it ends a titlebar drag.
   info.cancelled = true;
-  m_bCancelledDown = true;
+  g_pOmarchyFloatingGlobalState->pressOwner = this;
   m_bDraggingThis = true;
   m_bDragPending = false;
   return true;
 }
 
-void COmarchyFloatingHyprBar::handleUpEvent(Event::SCallbackInfo &info) {
+void COmarchyFloatingHyprBar::handleUpEvent(Event::SCallbackInfo *info) {
   // Only the bar that took the press gets here, and its window can have lost
   // focus by the release, as one minimized from its own button has. The
   // release is still this bar's: left armed, it would swallow the release of
   // a later click in the window, and the app would see the button held down.
-  if (m_bCancelledDown)
-    info.cancelled = true;
+  if (info)
+    info->cancelled = true;
 
-  m_bCancelledDown = false;
+  g_pOmarchyFloatingGlobalState->pressOwner = nullptr;
 
   if (m_bDraggingThis) {
     const bool MOVING = g_layoutManager->dragController()->mode() == MBIND_MOVE;
@@ -456,10 +435,9 @@ void COmarchyFloatingHyprBar::handleUpEvent(Event::SCallbackInfo &info) {
 
   m_bDragPending = false;
   m_bTouchEv = false;
-  m_touchId = 0;
+  m_pTouchCancelCallback.reset();
+  m_pTouchDestroyCallback.reset();
   m_touchMonitor.reset();
-  if (g_pOmarchyFloatingGlobalState && g_pOmarchyFloatingGlobalState->activeTouchOwner == this)
-    g_pOmarchyFloatingGlobalState->activeTouchOwner = nullptr;
   updateTopEdgeCursor();
 }
 
