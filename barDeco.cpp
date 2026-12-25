@@ -1004,7 +1004,9 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
     }
   }
 
-  g_pHyprOpenGL->scissor(ctx, titleBarBox);
+  // The stencil clear must use the same framebuffer coordinates as renderRect's
+  // damage scissors. Hyprland rotates the intermediate scene only at output time.
+  g_pHyprOpenGL->scissor(ctx, titleBarBox, ctx.m_data.transformDamage);
 
   if (ROUNDING) {
     // Hyprland's stencil pass for blurred surfaces that discard by alpha leaves
