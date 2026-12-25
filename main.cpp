@@ -27,6 +27,7 @@
 
 #include "appName.hpp"
 #include "barDeco.hpp"
+#include "decorationMode.hpp"
 #include "globals.hpp"
 #include <hyprland/src/pointer/cursor/CursorShapeOverrideController.hpp>
 
@@ -348,6 +349,8 @@ static void exitOmarchyFloating() {
     return;
 
   g_pOmarchyFloatingGlobalState->listeners = {};
+
+  omarchyRestoreDecorationAnswers();
 
   if (g_pOmarchyFloatingGlobalState->topEdgeCursorOwner) {
     g_pOmarchyFloatingGlobalState->topEdgeCursorOwner = nullptr;

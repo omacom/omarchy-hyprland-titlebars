@@ -339,12 +339,52 @@ end
     time.sleep(.25)
     asking = client()['address']
     assert top_when_maximized(asking) > 12, 'a window asking for server-side decorations lost its bar'
-    own = spawn_client(['foot', '--app-id=omarchy-titlebars-own-frame', '-o', 'csd.preferred=client', 'sleep', '30'])
+    def decoration_modes(path):
+      return re.findall(r'zxdg_toplevel_decoration_v1[@#]\d+\.configure\((\d)\)', path.read_text())
+
+    switch_log = args.artifacts / 'switch.log'
+    with switch_log.open('w') as stream:
+      switch = spawn_client([str(scratch / 'dangling-decoration'), '--switch'], stdin=subprocess.PIPE, env=dict(env, WAYLAND_DEBUG='client'), stderr=stream)
+    address = wait_for(lambda: next((w['address'] for w in clients() if w['pid'] == switch.pid), None), 'Switching client did not map')
+    assert top_when_maximized(address) > 12
+    for request, expected in [(b'c', '1'), (b's', '2')]:
+      before = len(decoration_modes(switch_log))
+      switch.stdin.write(request)
+      switch.stdin.flush()
+      wait_for(lambda: len(decoration_modes(switch_log)) > before, 'No answer to live decoration request')
+      assert (top_when_maximized(address) > 12) == (expected == '2'), 'Wrong titlebar space after live decoration change'
+      assert decoration_modes(switch_log)[before:] == [expected], decoration_modes(switch_log)
+    switch.stdin.close()
+    assert switch.wait(timeout=5) == 0
+
+    own_log_path = args.artifacts / 'own-frame.log'
+    with own_log_path.open('w') as own_log:
+      own = spawn_client(['foot', '--app-id=omarchy-titlebars-own-frame', '-o', 'csd.preferred=client', 'sleep', '30'], env=dict(env, WAYLAND_DEBUG='client'), stderr=own_log)
     framed = wait_for(lambda: [w for w in clients() if w['class'] == 'omarchy-titlebars-own-frame'], 'Self-decorated client did not map')
     time.sleep(.25)
     assert top_when_maximized(framed[0]['address']) <= 12, 'a window drawing its own decorations got a bar'
+    # Hyprland answers server-side; the plugin has to correct that, and only once.
+    modes = decoration_modes(own_log_path)
+    assert modes and modes[-1] == '1', f'a window asking for client-side decorations was last told mode {modes[-1:]}'
+    assert modes.count('1') == 1, f'client-side decorations were granted repeatedly: {modes}'
+    follows.unlink()
+    ctl('reload')
+    wait_for(lambda: decoration_modes(own_log_path)[-1] == '2', 'Removing the csd rule left the client drawing its own frame')
+    assert top_when_maximized(framed[0]['address']) > 12
+    follows.touch()
+    ctl('reload')
+    wait_for(lambda: decoration_modes(own_log_path)[-1] == '1', 'Restoring the csd rule lost the client preference')
+    assert top_when_maximized(framed[0]['address']) <= 12
+    # The plugin answers this window's decoration requests while loaded. Closing
+    # the window after an unload crashes if any of that was left behind.
+    ctl('plugin', 'unload', str(args.library))
+    time.sleep(.2)
     stop_client(own)
     wait_for(lambda: len(clients()) == 1, 'Self-decorated client did not unmap')
+    time.sleep(.2)
+    assert compositor.poll() is None, 'compositor crashed closing a self-decorated window after the plugin unloaded'
+    ctl('plugin', 'load', str(args.library))
+    time.sleep(.25)
     # A client that destroys its xdg_toplevel before its decoration object
     # (or dies mid-teardown during wl_client_destroy) leaves a stale key in
     # Hyprland's xdg-decoration table while onUnmap refreshes decorations.

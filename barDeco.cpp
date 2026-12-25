@@ -894,9 +894,13 @@ void COmarchyFloatingHyprBar::draw(Render::CRenderContext &ctx, PHLMONITOR pMoni
 
   // A window changes its mind about decorations without telling the rules,
   // as a browser does when its title bar setting is flipped.
-  if (m_bFollowsDecorationMode && validMapped(m_pWindow) && omarchyWantsServerDecorations(m_pWindow.lock()) != m_bWantsServerDecorations) {
-    updateRules();
-    damageEntire();
+  if (m_bFollowsDecorationMode && validMapped(m_pWindow)) {
+    if (omarchyWantsServerDecorations(m_pWindow.lock()) != m_bWantsServerDecorations) {
+      updateRules();
+      damageEntire();
+    }
+    // Catches a decoration object the window made after its rules were read.
+    omarchyAnswerClientDecorations(m_pWindow.lock(), true);
   }
 
   if (m_hidden || !validMapped(m_pWindow) || !ENABLED)
@@ -1258,6 +1262,7 @@ void COmarchyFloatingHyprBar::updateRules() {
     m_bWantsServerDecorations = m_bFollowsDecorationMode && omarchyWantsServerDecorations(PWINDOW);
     m_hidden = m_bFollowsDecorationMode ? !m_bWantsServerDecorations : truthy(NOBAR);
   }
+  omarchyAnswerClientDecorations(PWINDOW, m_bFollowsDecorationMode);
   const auto workspaceTag = g_pOmarchyFloatingGlobalState->config.workspaceTag->value();
   if (!workspaceTag.empty())
     m_hidden = m_hidden || !PWINDOW->isFloating() || !PWINDOW->m_ruleApplicator->m_tagKeeper.isTagged(workspaceTag);
