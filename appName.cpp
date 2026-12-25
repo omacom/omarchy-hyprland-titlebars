@@ -14,8 +14,11 @@ namespace fs = std::filesystem;
 namespace {
   struct SEntry {
     std::string id, name, wmClass, icon, titlebarIcon;
+    bool        hidden    = false;
+    bool        noDisplay = false;
   };
 
+  constexpr size_t                             kMaxResolvedCache = 1024;
   std::vector<SEntry>                          g_entries;
   std::unordered_map<std::string, std::string> g_resolved;
   std::unordered_map<std::string, std::string> g_resolvedIcons;
@@ -55,29 +58,39 @@ namespace {
 
   // An icon name as a file: the scalable app icon first, which is where
   // Omarchy's icon sets put theirs, then the largest fixed size, then pixmaps.
-  std::string iconFile(const std::string& icon) {
-    if (icon.empty())
+  // Absolute paths are only accepted when supplied by a desktop entry.
+  std::string iconFile(const std::string& icon, bool allowAbsolute = false) {
+    if (icon.empty() || icon.find('\0') != std::string::npos)
       return "";
 
     std::error_code ec;
     if (icon.starts_with('/'))
-      return fs::is_regular_file(icon, ec) ? icon : "";
+      return allowAbsolute && fs::is_regular_file(icon, ec) ? icon : "";
+
+    if (icon.find('/') != std::string::npos)
+      return "";
+
+    std::string name = icon;
+    if (name.ends_with(".svg") || name.ends_with(".png"))
+      name.resize(name.size() - 4);
+    if (name.empty() || name == "." || name == "..")
+      return "";
 
     const auto bases = dataDirs("icons");
     for (const auto& base : bases) {
-      const auto file = base / "hicolor/scalable/apps" / (icon + ".svg");
+      const auto file = base / "hicolor/scalable/apps" / (name + ".svg");
       if (fs::is_regular_file(file, ec))
         return file.string();
     }
     for (const auto& base : bases) {
       for (const char* size : {"512x512", "256x256", "128x128", "96x96", "64x64", "48x48", "32x32"}) {
-        const auto file = base / "hicolor" / size / "apps" / (icon + ".png");
+        const auto file = base / "hicolor" / size / "apps" / (name + ".png");
         if (fs::is_regular_file(file, ec))
           return file.string();
       }
     }
     for (const char* extension : {".svg", ".png"}) {
-      const auto file = fs::path("/usr/share/pixmaps") / (icon + extension);
+      const auto file = fs::path("/usr/share/pixmaps") / (name + extension);
       if (fs::is_regular_file(file, ec))
         return file.string();
     }
@@ -88,8 +101,8 @@ namespace {
   // An entry's icon as a file: the one it names for titlebars when that
   // resolves, as an icon set may not draw it, and its Icon otherwise.
   std::string entryIconFile(const SEntry& entry) {
-    const auto file = iconFile(entry.titlebarIcon);
-    return file.empty() ? iconFile(entry.icon) : file;
+    const auto file = iconFile(entry.titlebarIcon, true);
+    return file.empty() ? iconFile(entry.icon, true) : file;
   }
 
   // Directory times move when an entry is added, removed or renamed, which is how
@@ -111,6 +124,8 @@ namespace {
     bool          inEntry = false;
 
     while (std::getline(file, line)) {
+      if (!line.empty() && line.back() == '\r')
+        line.pop_back();
       if (line.starts_with('[')) {
         inEntry = line == "[Desktop Entry]";
         continue;
@@ -125,6 +140,10 @@ namespace {
         entry.icon = line.substr(5);
       else if (line.starts_with("X-Omarchy-Titlebar-Icon="))
         entry.titlebarIcon = line.substr(24);
+      else if (line.starts_with("Hidden="))
+        entry.hidden = line.substr(7) == "true";
+      else if (line.starts_with("NoDisplay="))
+        entry.noDisplay = line.substr(10) == "true";
     }
 
     return entry;
@@ -138,14 +157,22 @@ namespace {
     // Earlier directories win, so a user's own entry overrides the system one.
     std::unordered_set<std::string> seen;
     for (const auto& dir : dirs) {
-      std::error_code ec;
-      for (const auto& file : fs::directory_iterator(dir, ec)) {
-        if (file.path().extension() != ".desktop" || !seen.insert(file.path().filename().string()).second)
+      std::error_code     ec;
+      std::vector<SEntry> dirEntries;
+      for (auto it = fs::directory_iterator(dir, ec), end = fs::directory_iterator(); !ec && it != end; it.increment(ec)) {
+        const auto&     file = *it;
+        std::error_code fileEc;
+        if (file.path().extension() != ".desktop" || !file.is_regular_file(fileEc) || !seen.insert(file.path().filename().string()).second)
           continue;
         auto entry = readEntry(file.path());
-        if (!entry.name.empty())
-          g_entries.push_back(std::move(entry));
+        if (!entry.hidden && !entry.name.empty())
+          dirEntries.push_back(std::move(entry));
       }
+      std::ranges::sort(dirEntries, [](const SEntry& a, const SEntry& b) {
+        return a.noDisplay != b.noDisplay ? !a.noDisplay : a.id < b.id;
+      });
+      for (auto& entry : dirEntries)
+        g_entries.push_back(std::move(entry));
     }
   }
 
@@ -179,11 +206,17 @@ namespace {
   // app (chrome-app.hey.com__messages_new-Default) goes to the entry whose own
   // window is on the same host.
   const SEntry* entryFor(const std::string& windowClass) {
+    if (windowClass.empty())
+      return nullptr;
     for (const auto& entry : g_entries) {
       if (entry.wmClass == windowClass)
         return &entry;
     }
     const auto wanted = lower(windowClass);
+    for (const auto& entry : g_entries) {
+      if (!entry.wmClass.empty() && lower(entry.wmClass) == wanted)
+        return &entry;
+    }
     for (const auto& entry : g_entries) {
       if (lower(entry.id) == wanted)
         return &entry;
@@ -214,6 +247,8 @@ std::string omarchyAppName(const std::string& windowClass) {
   const auto        entry = entryFor(windowClass);
   const std::string name  = entry ? entry->name : "";
 
+  if (g_resolved.size() >= kMaxResolvedCache)
+    g_resolved.clear();
   g_resolved[windowClass] = name;
   return name;
 }
@@ -236,13 +271,17 @@ std::string omarchyAppIcon(const std::string& windowClass) {
   if (file.empty() && windowClass.starts_with("org.omarchy.")) {
     const auto suffix = windowClass.substr(12);
     const auto sub    = entryFor(suffix);
-    file              = sub ? entryIconFile(*sub) : iconFile(suffix);
+    file              = sub ? entryIconFile(*sub) : "";
+    if (file.empty())
+      file = iconFile(suffix);
     if (file.empty())
       file = iconFile("omarchy");
   } else if (file.empty() && lower(windowClass) == "omarchy") {
     file = iconFile("omarchy");
   }
 
+  if (g_resolvedIcons.size() >= kMaxResolvedCache)
+    g_resolvedIcons.clear();
   g_resolvedIcons[windowClass] = file;
   return file;
 }

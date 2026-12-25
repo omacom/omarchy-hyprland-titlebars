@@ -4,6 +4,7 @@
 
 #include <hyprland/src/plugins/PluginAPI.hpp>
 #include <hyprland/src/render/Texture.hpp>
+#include <hyprland/src/helpers/signal/Signal.hpp>
 #include <hyprland/src/config/values/types/BoolValue.hpp>
 #include <hyprland/src/config/values/types/IntValue.hpp>
 #include <hyprland/src/config/values/types/StringValue.hpp>
@@ -39,6 +40,8 @@ class COmarchyFloatingHyprBar;
 
 struct SOmarchyFloatingGlobalState {
   std::vector<SOmarchyFloatingHyprButton> buttons;
+  std::vector<SOmarchyFloatingHyprButton> prevButtons;
+  bool buttonsTouched = false;
   std::vector<WP<COmarchyFloatingHyprBar>> bars;
   uint32_t nobarRuleIdx = 0;
   uint32_t barColorRuleIdx = 0;
@@ -46,12 +49,8 @@ struct SOmarchyFloatingGlobalState {
   // The bar whose top-edge resize cursor is showing. The cursor override is
   // global, so only the bar that set it clears it.
   COmarchyFloatingHyprBar *topEdgeCursorOwner = nullptr;
-  // Whether Alt is held, which swaps buttons that have an alt variant. Both
-  // drawing and clicks read this, so a click runs what the button shows.
+  static bool altIsHeld();
   bool altHeld = false;
-  // The pending check of Alt after a key event. Held so that unloading the
-  // plugin cancels it instead of leaving Hyprland a callback into freed code.
-  UP<SEventLoopDoLaterLock> altCheck;
 
   struct {
     SP<Config::Values::CColorValue> barColor, textColor, inactiveBarColor, inactiveButtonColor, buttonBorderColor;
@@ -65,6 +64,16 @@ struct SOmarchyFloatingGlobalState {
     SP<Config::Values::CBoolValue> barBlur, barTitleEnabled, barAppIcon, barPartOfWindow, barPrecedenceOverBorder, enabled, iconOnHover;
     SP<Config::Values::CStringValue> barTextFont, barTextAlign, barButtonsAlignment, onDoubleClick, workspaceTag;
   } config;
+
+  // Declared last so listeners disconnect before state tears down.
+  struct {
+    CHyprSignalListener key;
+    UP<SEventLoopDoLaterLock> altCheck;
+    CHyprSignalListener windowOpen;
+    CHyprSignalListener windowUpdateRules;
+    CHyprSignalListener preConfigReload;
+    CHyprSignalListener configReloaded;
+  } listeners;
 };
 
 inline UP<SOmarchyFloatingGlobalState> g_pOmarchyFloatingGlobalState;
