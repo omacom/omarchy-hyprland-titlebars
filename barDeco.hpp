@@ -106,6 +106,7 @@ private:
   void onMouseMove(Vector2D coords);
   void onTouchMove(Event::SCallbackInfo &info, ITouch::SMotionEvent e);
 
+  void endTouchDrag();
   void handleDownEvent(Event::SCallbackInfo &info, std::optional<ITouch::SDownEvent> touchEvent);
   void handleUpEvent(Event::SCallbackInfo &info);
   std::string topEdgeShapeAt(PHLWINDOW window, const Vector2D &coords);
@@ -157,6 +158,11 @@ private:
   bool m_bDragPending = false;
   bool m_bCancelledDown = false;
   int m_touchId = 0;
+
+  // A touch drag floats and pins its window, so it can be carried between
+  // workspaces. Only what the drag changed is put back when it ends.
+  bool m_bTouchFloated = false;
+  bool m_bTouchPinned = false;
 
   // store hover state for buttons as a bitfield
   unsigned int m_iButtonHoverState = 0;
