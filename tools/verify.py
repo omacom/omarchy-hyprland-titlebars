@@ -50,6 +50,16 @@ with tempfile.TemporaryDirectory(prefix='oht-') as scratch:
   icons = scratch / 'icons'
   no_title = scratch / 'no_title'
   shift_buttons = scratch / 'shift_buttons'
+  images = scratch / 'images'
+  # The bar's image is red over blue, and narrower than any window, so it
+  # reaches both ends of the bar only when stretched.
+  def flat_svg(name, fill):
+    (scratch / f'{name}.svg').write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="{fill}"/></svg>')
+  for name, top, bottom in [('bar', '#ff0000', '#0000ff'), ('bar-inactive', '#800000', '#000080')]:
+    (scratch / f'{name}.svg').write_text(
+      f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 30"><rect width="100" height="15" fill="{top}"/><rect y="15" width="100" height="15" fill="{bottom}"/></svg>')
+  for name, fill in [('close', '#00ff00'), ('close-inactive', '#008000'), ('other', '#ffff00'), ('other-hover', '#ff00ff')]:
+    flat_svg(name, fill)
   data = scratch / 'data'
   (data / 'applications').mkdir(parents=True)
   (data / 'icons' / 'hicolor' / 'scalable' / 'apps').mkdir(parents=True)
@@ -71,6 +81,8 @@ local no_title = io.open("NO_TITLE", "r")
 if no_title then no_title:close() end
 local shift_buttons = io.open("SHIFT_BUTTONS", "r")
 if shift_buttons then shift_buttons:close() end
+local images = io.open("IMAGES", "r")
+if images then images:close() end
 if hl.plugin and hl.plugin.hyprbars and not unconfigured then
   hl.config({ plugin = { hyprbars = {
     enabled = true, bar_title_enabled = no_title == nil, bar_app_icon = icons ~= nil, bar_height = 30, bar_color = "rgb(24283b)", bar_color_inactive = "rgb(1a1b26)", col = { text = "rgb(c0caf5)" },
@@ -82,14 +94,18 @@ if hl.plugin and hl.plugin.hyprbars and not unconfigured then
     follows:close()
     hl.window_rule({ name = "test-csd", match = { class = ".*" }, ["hyprbars:no_bar"] = "csd" })
   end
-  if shift_buttons then
+  if images then
+    hl.config({ plugin = { hyprbars = { bar_image = "SCRATCH/bar.svg", bar_image_inactive = "SCRATCH/bar-inactive.svg", bar_text_plate = "rgb(00ffff)", bar_text_plate_padding = 4, col = { text_inactive = "rgb(ff00ff)" } } } })
+    hl.plugin.hyprbars.add_button({ bg_color = "rgb(ffffff)", fg_color = "rgb(000000)", size = 18, icon = "o", image = "SCRATCH/other.svg", image_hover = "SCRATCH/other-hover.svg", action = "true" })
+    hl.plugin.hyprbars.add_button({ bg_color = "rgb(ffffff)", fg_color = "rgb(000000)", size = 18, icon = "×", align = "left", image = "SCRATCH/close.svg", image_inactive = "SCRATCH/close-inactive.svg", action = [[hyprctl dispatch 'hl.dsp.window.close({ window = "address:%WINDOW%" })']] })
+  elseif shift_buttons then
     hl.plugin.hyprbars.add_button({ bg_color = "rgb(ff0000)", fg_color = "rgb(000000)", size = 20, icon = "", action = "true" })
     hl.plugin.hyprbars.add_button({ bg_color = "rgb(0000ff)", fg_color = "rgb(00ff00)", size = 20, icon = "-", shape = "minimize", action = "true" })
   else
     hl.plugin.hyprbars.add_button({ bg_color = "rgb(f7768e)", fg_color = "rgb(1a1b26)", size = 18, icon = "×", action = [[hyprctl dispatch 'hl.dsp.window.close({ window = "address:%WINDOW%" })']] })
   end
 end
-'''.replace('UNCONFIGURED', str(unconfigured)).replace('FOLLOWS', str(follows)).replace('ICONS', str(icons)).replace('NO_TITLE', str(no_title)).replace('SHIFT_BUTTONS', str(shift_buttons)))
+'''.replace('UNCONFIGURED', str(unconfigured)).replace('FOLLOWS', str(follows)).replace('ICONS', str(icons)).replace('NO_TITLE', str(no_title)).replace('SHIFT_BUTTONS', str(shift_buttons)).replace('IMAGES', str(images)).replace('SCRATCH', str(scratch)))
   parent_instances = json.loads(subprocess.check_output(['hyprctl', 'instances', '-j'], text=True))
   if len(parent_instances) != 1:
     raise RuntimeError('Verification expects exactly one parent compositor')
@@ -537,6 +553,94 @@ end
     ctl('reload')
     time.sleep(.2)
     print('PASS: triple-click, button hitboxes, icon alignment, and bar_blur stencil cutout hold', flush=True)
+
+    # Images stand in for the bar's color and a button's face and icon, follow
+    # focus and hover, and a button on the other side is hit where it is drawn.
+    images.touch()
+    ctl('reload')
+    time.sleep(.25)
+    assert not ctl('configerrors').strip(), ctl('configerrors')
+    kept = client()['address']
+    ctl('dispatch', f'hl.dsp.window.move({{ x = 40, y = 60, window = "address:{kept}" }})')
+    imaged = spawn_client(['foot', '--app-id=omarchy-titlebars-images', '--title=Images', 'sleep', '60'])
+    doomed = wait_for(lambda: [w for w in clients() if w['address'] != kept], 'Image test client did not map')[0]['address']
+    ctl('dispatch', f'hl.dsp.window.move({{ x = 660, y = 380, window = "address:{doomed}" }})')
+    ctl('dispatch', f'hl.dsp.focus({{ window = "address:{kept}" }})')
+    pointer(['move 640 780', 'wait 100'])
+    time.sleep(.25)
+
+    def bar_probe(address, x, y):
+      window = next(w for w in clients() if w['address'] == address)
+      return pixel(window['at'][0] + (x if x >= 0 else window['size'][0] + x), window['at'][1] - 30 + y)
+
+    def expect(address, spots):
+      for x, y, color in spots:
+        got = bar_probe(address, x, y)
+        assert got == color, f'bar pixel {x},{y}: expected {color}, got {got}'
+
+    # Both ends of the bar, the left button, the right one, and the title's
+    # plate, which starts 4 pixels before the title: 7 of bar padding, then the
+    # left button with 5 on either side.
+    expect(kept, [(2, 4, (255, 0, 0)), (-3, 4, (255, 0, 0)), (2, 26, (0, 0, 255)), (-3, 26, (0, 0, 255)),
+                  (16, 15, (0, 255, 0)), (-16, 15, (255, 255, 0)), (33, 15, (0, 255, 255)), (28, 10, (255, 0, 0))])
+    expect(doomed, [(2, 4, (128, 0, 0)), (-3, 26, (0, 0, 128)), (16, 15, (0, 128, 0)), (-16, 15, (255, 255, 0))])
+    # Only an unfocused title is magenta; its plate and the focused color are both high in green.
+    def magenta_title(address):
+      window = next(w for w in clients() if w['address'] == address)
+      rgb = capture_ppm(window['at'][0] + 33, window['at'][1] - 24, 60, 18)
+      return any(rgb[i] > 200 and rgb[i + 1] < 80 and rgb[i + 2] > 200 for i in range(0, len(rgb) - 2, 3))
+
+    assert magenta_title(doomed), 'col.text_inactive did not color the title of the window without focus'
+    assert not magenta_title(kept), 'col.text_inactive colored the title of the focused window'
+    capture('images')
+    ctl('dispatch', f'hl.dsp.focus({{ window = "address:{doomed}" }})')
+    time.sleep(.25)
+    expect(kept, [(2, 4, (128, 0, 0)), (16, 15, (0, 128, 0))])
+    expect(doomed, [(2, 4, (255, 0, 0)), (16, 15, (0, 255, 0))])
+    assert magenta_title(kept) and not magenta_title(doomed), 'The title color did not follow focus'
+
+    window = next(w for w in clients() if w['address'] == kept)
+    pointer([f'move {window["at"][0] + window["size"][0] - 16} {window["at"][1] - 15}', 'wait 150'])
+    expect(kept, [(-16, 15, (255, 0, 255))])
+    pointer(['move 640 780', 'wait 100'])
+    expect(kept, [(-16, 15, (255, 255, 0))])
+
+    # An image that won't load leaves the drawing there would be without it.
+    ctl('eval', f'hl.config({{ plugin = {{ hyprbars = {{ bar_image = "{scratch}/missing.svg", bar_image_inactive = "" }} }} }})')
+    ctl('eval', f'hl.plugin.hyprbars.add_button({{ bg_color = "rgb(ff8000)", fg_color = "rgb(000000)", size = 18, icon = "", image = "{scratch}/missing.svg", action = "true" }})')
+    ctl('dispatch', f'hl.dsp.focus({{ window = "address:{kept}" }})')
+    time.sleep(.25)
+    expect(kept, [(2, 4, (0x24, 0x28, 0x3b)), (-39, 15, (255, 128, 0))])
+    for bad in ('align = "middle"', 'image = 5'):
+      res = subprocess.run(
+        ['hyprctl', 'eval', f'hl.plugin.hyprbars.add_button({{ bg_color = "rgb(ff0000)", fg_color = "rgb(ffffff)", size = 18, icon = "x", action = "true", {bad} }})'],
+        env=env, capture_output=True, text=True, timeout=5,
+      )
+      assert res.returncode != 0, f'add_button accepted {bad}: {res.stdout!r}'
+    ctl('eval', f'hl.config({{ decoration = {{ rounding = 10 }}, plugin = {{ hyprbars = {{ bar_image = "{scratch}/bar.svg" }} }} }})')
+    time.sleep(.25)
+    capture('images-rounded')
+    # Of a see-through window, the image is as solid as the window is, with no
+    # bar color showing through it.
+    ctl('eval', 'hl.config({ decoration = { rounding = 0, active_opacity = 0.5 }, plugin = { hyprbars = { bar_color = "rgb(ffffff)" } } })')
+    time.sleep(.25)
+    got, behind = bar_probe(kept, 2, 4), pixel(5, 5)
+    want = [(c + b) / 2 for c, b in zip((255, 0, 0), behind)]
+    assert all(abs(g - w) <= 12 for g, w in zip(got, want)), f'bar image at half opacity over {behind}: expected about {want}, got {got}'
+    ctl('reload')
+    time.sleep(.25)
+
+    # Pressed on the window without focus: it closes, and the focused one stays.
+    ctl('dispatch', f'hl.dsp.focus({{ window = "address:{kept}" }})')
+    window = next(w for w in clients() if w['address'] == doomed)
+    pointer([f'move {window["at"][0] + 16} {window["at"][1] - 15}', 'wait 450', 'down', 'wait 50', 'up'])
+    wait_for(lambda: [w['address'] for w in clients()] == [kept], 'Left image button did not close the window it was pressed on')
+    stop_client(imaged)
+    images.unlink()
+    ctl('reload')
+    ctl('dispatch', 'hl.dsp.window.center()')
+    time.sleep(.2)
+    print('PASS: bar and button images draw, follow focus and hover, fall back when missing, and a left-aligned one closes its own window', flush=True)
 
     # Make dispatch deliberately slow, then focus another window after clicking.
     # Both double-click and button actions must keep the decoration owner.
