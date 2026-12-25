@@ -27,6 +27,7 @@
 #include "globals.hpp"
 #include "BarPassElement.hpp"
 #include <hyprland/src/managers/fullscreen/FullscreenController.hpp>
+#include <hyprland/src/pointer/PointerManager.hpp>
 #include <hyprland/src/pointer/cursor/CursorShapeOverrideController.hpp>
 #include "appName.hpp"
 #include "decorationMode.hpp"
@@ -52,6 +53,21 @@ static std::string windowCommand(std::string command, const PHLWINDOW &window) {
   return command;
 }
 
+static PHLMONITOR monitorForTouch(const SP<ITouch> &device, PHLMONITOR fallback = nullptr) {
+  if (device && !device->m_boundOutput.empty()) {
+    if (auto monitor = State::monitorState()->query().name(device->m_boundOutput).run())
+      return monitor;
+  }
+  auto focused = Desktop::focusState()->monitor();
+  return focused ? focused : fallback;
+}
+
+static std::optional<Vector2D> touchGlobalPos(PHLMONITOR monitor, const Vector2D &normPos) {
+  if (!monitor || monitor->m_size.x <= 0 || monitor->m_size.y <= 0)
+    return std::nullopt;
+  return monitor->m_position + (normPos * monitor->m_size);
+}
+
 COmarchyFloatingHyprBar::COmarchyFloatingHyprBar(PHLWINDOW pWindow) : IHyprWindowDecoration(pWindow) {
   m_pWindow = pWindow;
 
@@ -75,8 +91,15 @@ COmarchyFloatingHyprBar::COmarchyFloatingHyprBar(PHLWINDOW pWindow) : IHyprWindo
 
 COmarchyFloatingHyprBar::~COmarchyFloatingHyprBar() {
   clearTopEdgeCursor();
-  if (g_pOmarchyFloatingGlobalState)
+  if (g_pOmarchyFloatingGlobalState) {
+    if (g_pOmarchyFloatingGlobalState->pressOwner == this) {
+      g_pOmarchyFloatingGlobalState->pressOwner = nullptr;
+      const auto window = m_pWindow.lock();
+      if (m_bDraggingThis && validMapped(window) && g_layoutManager->dragController()->target() == window->layoutTarget())
+        g_layoutManager->endDragTarget();
+    }
     std::erase(g_pOmarchyFloatingGlobalState->bars, m_self);
+  }
 }
 
 SDecorationPositioningInfo COmarchyFloatingHyprBar::getPositioningInfo() {
@@ -102,7 +125,7 @@ void COmarchyFloatingHyprBar::onPositioningReply(const SDecorationPositioningRep
 
 std::string COmarchyFloatingHyprBar::getDisplayName() { return "Hyprbar"; }
 
-bool COmarchyFloatingHyprBar::inputIsValid() {
+bool COmarchyFloatingHyprBar::inputIsValid(std::optional<Vector2D> pos) {
   const auto PWINDOW = m_pWindow.lock();
   if (m_hidden || !validMapped(PWINDOW) || !g_pOmarchyFloatingGlobalState->config.enabled->value())
     return false;
@@ -110,15 +133,15 @@ bool COmarchyFloatingHyprBar::inputIsValid() {
   if (g_pSeatManager->m_seatGrab && (!PWINDOW->wlSurface() || !g_pSeatManager->m_seatGrab->accepts(PWINDOW->wlSurface()->resource())))
     return false;
 
-  const auto MOUSE = g_pInputManager->getMouseCoordsInternal();
-  auto PMONITOR = State::monitorState()->query().vec(MOUSE).run();
+  const auto POINT = pos.value_or(g_pInputManager->getMouseCoordsInternal());
+  auto PMONITOR = State::monitorState()->query().vec(POINT).run();
 
   if (!PMONITOR)
     return false;
 
   Desktop::CViewHitTester hitTester{*Desktop::viewState()};
 
-  const auto WINDOWATCURSOR = hitTester.windowAt(MOUSE, Desktop::View::RESERVED_EXTENTS | Desktop::View::INPUT_EXTENTS | Desktop::View::ALLOW_FLOATING);
+  const auto WINDOWATCURSOR = hitTester.windowAt(POINT, Desktop::View::RESERVED_EXTENTS | Desktop::View::INPUT_EXTENTS | Desktop::View::ALLOW_FLOATING);
 
   auto focusState = Desktop::focusState();
   auto window = focusState->window();
@@ -132,12 +155,12 @@ bool COmarchyFloatingHyprBar::inputIsValid() {
   Vector2D surfaceCoords;
 
   // Check Top Layer
-  hitTester.layerSurfaceAt(MOUSE, &PMONITOR->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_TOP], &surfaceCoords, &foundSurface);
+  hitTester.layerSurfaceAt(POINT, &PMONITOR->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_TOP], &surfaceCoords, &foundSurface);
   if (foundSurface)
     return false;
 
   // Check Overlay Layer
-  hitTester.layerSurfaceAt(MOUSE, &PMONITOR->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY], &surfaceCoords, &foundSurface);
+  hitTester.layerSurfaceAt(POINT, &PMONITOR->m_layerSurfaceLayers[ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY], &surfaceCoords, &foundSurface);
   if (foundSurface)
     return false;
 
@@ -148,35 +171,46 @@ void COmarchyFloatingHyprBar::onMouseButton(Event::SCallbackInfo &info, IPointer
   if (e.button != BTN_LEFT)
     return;
 
-  if (e.state != WL_POINTER_BUTTON_STATE_PRESSED) {
-    // A titlebar drag can finish over a panel or another surface.
-    if (m_bDraggingThis || m_bCancelledDown || m_bDragPending)
-      handleUpEvent(info);
+  if (const auto owner = g_pOmarchyFloatingGlobalState->pressOwner) {
+    // Letting a mouse click through would end Hyprland's drag under the finger.
+    if (owner->m_bTouchEv)
+      info.cancelled = true;
+    else if (owner == this && e.state == WL_POINTER_BUTTON_STATE_RELEASED)
+      handleUpEvent(&info);
     return;
   }
+
+  if (e.state != WL_POINTER_BUTTON_STATE_PRESSED)
+    return;
 
   if (!inputIsValid())
     return;
 
-  handleDownEvent(info, std::nullopt);
+  handleDownEvent(info, cursorRelativeToBar());
 }
 
 void COmarchyFloatingHyprBar::onTouchDown(Event::SCallbackInfo &info, ITouch::SDownEvent e) {
-  // Don't do anything if you're already grabbed a window with another finger
-  if (!inputIsValid() || e.touchID != 0)
+  // A mouse press that reached a client must still get its release.
+  if (g_pOmarchyFloatingGlobalState->pressOwner || g_pInputManager->hasHeldButtons())
     return;
 
-  handleDownEvent(info, e);
+  const auto PWINDOW = m_pWindow.lock();
+  const auto PMONITOR = monitorForTouch(e.device, PWINDOW ? PWINDOW->m_monitor.lock() : nullptr);
+  const auto GLOBAL = touchGlobalPos(PMONITOR, e.pos);
+  if (!GLOBAL || !inputIsValid(*GLOBAL))
+    return;
+
+  m_touchMonitor = PMONITOR;
+  m_touchDownPos = *GLOBAL;
+  handleDownEvent(info, *GLOBAL - assignedBoxGlobal().pos(), &e);
 }
 
 void COmarchyFloatingHyprBar::onTouchUp(Event::SCallbackInfo &info, ITouch::SUpEvent e) {
   // A tap on a button, or a double tap, leaves no drag pending, and its press
   // was taken all the same: left armed, the bar would swallow the release of
   // the next mouse click in the window.
-  if (!m_bTouchEv || e.touchID != m_touchId || !(m_bDragPending || m_bCancelledDown || m_bDraggingThis))
-    return;
-
-  handleUpEvent(info);
+  if (m_bTouchEv && e.touchID == m_touchId)
+    handleUpEvent(&info);
 }
 
 void COmarchyFloatingHyprBar::onMouseMove(Vector2D coords) {
@@ -185,7 +219,7 @@ void COmarchyFloatingHyprBar::onMouseMove(Vector2D coords) {
   damageOnButtonHover();
   updateTopEdgeCursor();
 
-  if (!m_bDragPending || m_bTouchEv || !validMapped(m_pWindow) || m_touchId != 0)
+  if (!m_bDragPending || m_bTouchEv || !validMapped(m_pWindow))
     return;
 
   m_bDragPending = false;
@@ -193,41 +227,41 @@ void COmarchyFloatingHyprBar::onMouseMove(Vector2D coords) {
 }
 
 void COmarchyFloatingHyprBar::onTouchMove(Event::SCallbackInfo &info, ITouch::SMotionEvent e) {
-  if (!m_bDragPending || !m_bTouchEv || !validMapped(m_pWindow) || e.touchID != m_touchId)
+  if (!m_bTouchEv || e.touchID != m_touchId)
     return;
 
-  if (!m_bDraggingThis) {
-    // Initial setup for dragging a window.
-    (void)Config::Actions::floatWindow(Config::Actions::eTogglableAction::TOGGLE_ACTION_ENABLE, m_pWindow.lock());
-    // Pin it so you can change workspaces while dragging a window
-    (void)Config::Actions::pinWindow(Config::Actions::eTogglableAction::TOGGLE_ACTION_ENABLE, m_pWindow.lock());
+  info.cancelled = true;
+  if (!(m_bDragPending || m_bDraggingThis) || !validMapped(m_pWindow))
+    return;
 
-    g_layoutManager->beginDragTarget(m_pWindow.lock()->layoutTarget(), MBIND_MOVE);
-    m_bDraggingThis = true;
+  auto monitor = m_touchMonitor.lock();
+  if (!monitor)
+    monitor = m_pWindow.lock()->m_monitor.lock();
+
+  const auto GLOBAL = touchGlobalPos(monitor, e.pos);
+  if (!GLOBAL)
+    return;
+
+  m_lastTouchPos = *GLOBAL;
+
+  if (m_bDragPending && !m_bDraggingThis) {
+    // Wait for a small deadzone so shaky taps/double-taps don't jitter windows.
+    if (m_touchDownPos.distanceSq(*GLOBAL) < 16.0)
+      return;
+
+    m_bDragPending = false;
+    Pointer::mgr()->warpTo(m_touchDownPos);
+    handleMovement(m_touchDownPos);
+  }
+
+  if (m_bDraggingThis) {
+    Pointer::mgr()->warpTo(*GLOBAL);
+    g_layoutManager->moveMouse(*GLOBAL);
   }
 }
 
-void COmarchyFloatingHyprBar::handleDownEvent(Event::SCallbackInfo &info, std::optional<ITouch::SDownEvent> touchEvent) {
-  m_bTouchEv = touchEvent.has_value();
-  if (m_bTouchEv)
-    m_touchId = touchEvent.value().touchID;
-
+void COmarchyFloatingHyprBar::handleDownEvent(Event::SCallbackInfo &info, const Vector2D &COORDS, const ITouch::SDownEvent *touch) {
   const auto PWINDOW = m_pWindow.lock();
-
-  auto COORDS = cursorRelativeToBar();
-  if (m_bTouchEv) {
-    ITouch::SDownEvent e = touchEvent.value();
-    PHLMONITOR PMONITOR = nullptr;
-    for (auto &m : State::monitorState()->monitors()) {
-      if (m->m_name == (!e.device->m_boundOutput.empty() ? e.device->m_boundOutput : "")) {
-        PMONITOR = m;
-        break;
-      }
-    }
-    PMONITOR = PMONITOR ? PMONITOR : Desktop::focusState()->monitor();
-    COORDS = Vector2D(PMONITOR->m_position.x + e.pos.x * PMONITOR->m_size.x, PMONITOR->m_position.y + e.pos.y * PMONITOR->m_size.y) - assignedBoxGlobal().pos();
-  }
-
   const auto HEIGHT = g_pOmarchyFloatingGlobalState->config.barHeight->value();
   const auto BARBUTTONPADDING = g_pOmarchyFloatingGlobalState->config.barButtonPadding->value();
   const auto BARPADDING = g_pOmarchyFloatingGlobalState->config.barPadding->value();
@@ -239,22 +273,24 @@ void COmarchyFloatingHyprBar::handleDownEvent(Event::SCallbackInfo &info, std::o
   // Hyprland measures its border resize band from the window's content, so for
   // a titled window the band sits under the bar and the edge above the bar
   // never resizes. A press in the band at the bar's top starts that resize here.
-  if (!m_bTouchEv && startTopEdgeResize(info, PWINDOW, COORDS))
+  if (!touch && startTopEdgeResize(info, PWINDOW, COORDS))
     return;
 
-  if (!VECINRECT(COORDS, 0, 0, assignedBoxGlobal().w, HEIGHT - 1)) {
+  if (!VECINRECT(COORDS, 0, 0, assignedBoxGlobal().w, HEIGHT - 1))
+    return;
 
-    if (m_bDraggingThis) {
-      if (m_bTouchEv)
-        (void)Config::Actions::floatWindow(Config::Actions::eTogglableAction::TOGGLE_ACTION_DISABLE);
-      g_layoutManager->endDragTarget();
-      LOG(Log::DEBUG, "[hyprbars] Dragging ended on {:x}", (uintptr_t)PWINDOW.get());
+  if (touch) {
+    m_bTouchEv = true;
+    m_touchId = touch->touchID;
+
+    // Hyprland 0.57 forwards cancellation on the device but never emits input.touch.cancel.
+    if (touch->device) {
+      m_pTouchCancelCallback = touch->device->m_touchEvents.cancel.listen([this](ITouch::SCancelEvent e) {
+        if (e.touchID == m_touchId)
+          handleUpEvent();
+      });
+      m_pTouchDestroyCallback = touch->device->m_events.destroy.listen([this] { handleUpEvent(); });
     }
-
-    m_bDraggingThis = false;
-    m_bDragPending = false;
-    m_bTouchEv = false;
-    return;
   }
 
   if (Desktop::focusState()->window() != PWINDOW)
@@ -264,7 +300,7 @@ void COmarchyFloatingHyprBar::handleDownEvent(Event::SCallbackInfo &info, std::o
     Desktop::windowState()->raise(PWINDOW);
 
   info.cancelled = true;
-  m_bCancelledDown = true;
+  g_pOmarchyFloatingGlobalState->pressOwner = this;
 
   if (doButtonPress(BARPADDING, BARBUTTONPADDING, HEIGHT, COORDS, BUTTONSRIGHT))
     return;
@@ -370,44 +406,45 @@ bool COmarchyFloatingHyprBar::startTopEdgeResize(Event::SCallbackInfo &info, PHL
   // The press never reaches Hyprland, so neither does the release: the up
   // handler ends the resize the way it ends a titlebar drag.
   info.cancelled = true;
-  m_bCancelledDown = true;
+  g_pOmarchyFloatingGlobalState->pressOwner = this;
   m_bDraggingThis = true;
   m_bDragPending = false;
   return true;
 }
 
-void COmarchyFloatingHyprBar::handleUpEvent(Event::SCallbackInfo &info) {
+void COmarchyFloatingHyprBar::handleUpEvent(Event::SCallbackInfo *info) {
   // Only the bar that took the press gets here, and its window can have lost
   // focus by the release, as one minimized from its own button has. The
   // release is still this bar's: left armed, it would swallow the release of
   // a later click in the window, and the app would see the button held down.
-  if (m_bCancelledDown)
-    info.cancelled = true;
+  if (info)
+    info->cancelled = true;
 
-  m_bCancelledDown = false;
+  g_pOmarchyFloatingGlobalState->pressOwner = nullptr;
 
   if (m_bDraggingThis) {
-    const bool MOVING = !m_bTouchEv && g_layoutManager->dragController()->mode() == MBIND_MOVE;
+    const bool MOVING = g_layoutManager->dragController()->mode() == MBIND_MOVE;
+    const auto END_POS = m_bTouchEv ? std::optional<Vector2D>{m_lastTouchPos} : std::nullopt;
     g_layoutManager->endDragTarget();
     m_bDraggingThis = false;
-    if (m_bTouchEv)
-      (void)Config::Actions::floatWindow(Config::Actions::eTogglableAction::TOGGLE_ACTION_DISABLE);
-    else if (MOVING)
-      keepTitlebarReachable();
+    if (MOVING)
+      keepTitlebarReachable(END_POS);
 
     LOG(Log::DEBUG, "[hyprbars] Dragging ended on {:x}", (uintptr_t)m_pWindow.lock().get());
   }
 
   m_bDragPending = false;
   m_bTouchEv = false;
-  m_touchId = 0;
+  m_pTouchCancelCallback.reset();
+  m_pTouchDestroyCallback.reset();
+  m_touchMonitor.reset();
   updateTopEdgeCursor();
 }
 
-void COmarchyFloatingHyprBar::handleMovement() {
+void COmarchyFloatingHyprBar::handleMovement(std::optional<Vector2D> pos) {
   m_lastMouseDown = {};
   const auto window = m_pWindow.lock();
-  const auto cursor = g_pInputManager->getMouseCoordsInternal();
+  const auto cursor = pos.value_or(g_pInputManager->getMouseCoordsInternal());
   const auto bar = assignedBoxGlobal();
   const auto anchor = std::clamp((cursor.x - bar.x) / std::max(1.0, bar.w), 0.0, 1.0);
   const auto offset = std::clamp(cursor.y - bar.y, 0.0, std::max(0.0, bar.h));
@@ -429,7 +466,7 @@ void COmarchyFloatingHyprBar::handleMovement() {
   return;
 }
 
-void COmarchyFloatingHyprBar::keepTitlebarReachable() {
+void COmarchyFloatingHyprBar::keepTitlebarReachable(std::optional<Vector2D> pos) {
   // A window dropped with its titlebar under a top bar or off the screen
   // can't be dragged back, so keep the reserved top (border and titlebar)
   // between the top and bottom of the work area.
@@ -437,7 +474,8 @@ void COmarchyFloatingHyprBar::keepTitlebarReachable() {
   if (!validMapped(window) || !window->isFloating())
     return;
 
-  auto monitor = State::monitorState()->query().vec(g_pInputManager->getMouseCoordsInternal()).run();
+  const auto POINT = pos.value_or(g_pInputManager->getMouseCoordsInternal());
+  auto monitor = State::monitorState()->query().vec(POINT).run();
   monitor = monitor ? monitor : window->m_monitor.lock();
   if (!monitor)
     return;
