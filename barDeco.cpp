@@ -626,6 +626,11 @@ static SP<Render::ITexture> loadImage(const std::string &path, const int width, 
     return g_pHyprRenderer->createTexture(SOURCE);
 
   const auto SCALED = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+  // Cairo won't make one past 32767 pixels, as an enormous bar_height asks for.
+  if (cairo_surface_status(SCALED) != CAIRO_STATUS_SUCCESS) {
+    cairo_surface_destroy(SCALED);
+    return nullptr;
+  }
   const auto CAIRO  = cairo_create(SCALED);
   double     scaleX = double(width) / SOURCEW, scaleY = double(height) / SOURCEH;
   if (!stretch)
