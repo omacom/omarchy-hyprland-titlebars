@@ -620,6 +620,13 @@ end
     ctl('eval', f'hl.config({{ decoration = {{ rounding = 10 }}, plugin = {{ hyprbars = {{ bar_image = "{scratch}/bar.svg" }} }} }})')
     time.sleep(.25)
     capture('images-rounded')
+    # Of a see-through window, the image is as solid as the window is, with no
+    # bar color showing through it.
+    ctl('eval', 'hl.config({ decoration = { rounding = 0, active_opacity = 0.5 }, plugin = { hyprbars = { bar_color = "rgb(ffffff)" } } })')
+    time.sleep(.25)
+    got, behind = bar_probe(kept, 2, 4), pixel(5, 5)
+    want = [(c + b) / 2 for c, b in zip((255, 0, 0), behind)]
+    assert all(abs(g - w) <= 12 for g, w in zip(got, want)), f'bar image at half opacity over {behind}: expected about {want}, got {got}'
     ctl('reload')
     time.sleep(.25)
 

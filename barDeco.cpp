@@ -586,6 +586,25 @@ static std::string stretchedSVG(const std::string &path) {
   return svg;
 }
 
+// A texture that knows whether anything can show through it.
+static SP<Render::ITexture> createTexture(cairo_surface_t *surface) {
+  const auto TEXTURE = g_pHyprRenderer->createTexture(surface);
+  if (!TEXTURE)
+    return nullptr;
+
+  const auto FORMAT = cairo_image_surface_get_format(surface);
+  bool       opaque = FORMAT == CAIRO_FORMAT_ARGB32 || FORMAT == CAIRO_FORMAT_RGB24;
+  if (FORMAT == CAIRO_FORMAT_ARGB32) {
+    const int WIDTH = cairo_image_surface_get_width(surface);
+    for (int y = 0; opaque && y < cairo_image_surface_get_height(surface); ++y) {
+      const auto ROW = reinterpret_cast<const uint32_t *>(cairo_image_surface_get_data(surface) + y * cairo_image_surface_get_stride(surface));
+      opaque         = std::all_of(ROW, ROW + WIDTH, [](const uint32_t pixel) { return pixel >> 24 == 0xFF; });
+    }
+  }
+  TEXTURE->m_opaque = opaque;
+  return TEXTURE;
+}
+
 // Loads an image file at a size in physical pixels, or nothing when it won't
 // load. It keeps its proportions, centered, unless stretched. An SVG is drawn
 // at the size it will show. Any other image loads at its own size, often 256px,
@@ -623,7 +642,7 @@ static SP<Render::ITexture> loadImage(const std::string &path, const int width, 
   if (SOURCEW <= 0 || SOURCEH <= 0)
     return nullptr;
   if (SOURCEW == width && SOURCEH == height)
-    return g_pHyprRenderer->createTexture(SOURCE);
+    return createTexture(SOURCE);
 
   const auto SCALED = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
   // Cairo won't make one past 32767 pixels, as an enormous bar_height asks for.
@@ -646,7 +665,7 @@ static SP<Render::ITexture> loadImage(const std::string &path, const int width, 
   cairo_destroy(CAIRO);
   cairo_surface_flush(SCALED);
 
-  const auto TEXTURE = g_pHyprRenderer->createTexture(SCALED);
+  const auto TEXTURE = createTexture(SCALED);
   cairo_surface_destroy(SCALED);
   return TEXTURE;
 }
@@ -1030,12 +1049,18 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
     ctx.m_data.renderModif = savedRenderModif;
   }
 
+  // Under an image nothing shows through, the color would only make the bar of
+  // a see-through window more solid than the window. The rect still blurs.
+  const auto IMAGE = barImage(FOCUSED, static_cast<int>(std::round(BARBUF.y)));
+  if (IMAGE && IMAGE->m_opaque)
+    color.a = 0;
+
   g_pHyprOpenGL->renderRect(ctx, titleBarBox, color,
                             {.round = static_cast<int>(scaledRounding), .roundingPower = PWINDOW->presentation().roundingPower(), .blur = SHOULDBLUR && !ROUNDING, .blurA = a});
 
   // The rect above runs on below the bar, behind the window's rounded corners,
   // and the image's last row runs on with it.
-  if (const auto IMAGE = barImage(FOCUSED, static_cast<int>(std::round(BARBUF.y))))
+  if (IMAGE)
     g_pHyprOpenGL->renderTexture(ctx, IMAGE, titleBarBox,
                                  {
                                      .a                           = a,
