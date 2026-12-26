@@ -1504,7 +1504,7 @@ void COmarchyFloatingHyprBar::updateRules() {
 }
 
 void COmarchyFloatingHyprBar::damageOnButtonHover() {
-  if (m_hidden || !g_pOmarchyFloatingGlobalState->config.enabled->value() || !inputIsValid()) {
+  if (m_hidden || !g_pOmarchyFloatingGlobalState->config.enabled->value()) {
     if (m_iButtonHoverState != 0) {
       m_iButtonHoverState = 0;
       damageEntire();
@@ -1513,7 +1513,9 @@ void COmarchyFloatingHyprBar::damageOnButtonHover() {
   }
 
   const int HIT = buttonAt(buttonLayout(), cursorRelativeToBar());
-  const unsigned int hoverState = HIT >= 0 && HIT < 32 ? 1u << HIT : 0;
+  // Every bar hears every pointer move, and finding the window under the pointer
+  // walks them all, so only a bar with a button there asks.
+  const unsigned int hoverState = HIT >= 0 && HIT < 32 && inputIsValid() ? 1u << HIT : 0;
 
   if (hoverState != m_iButtonHoverState) {
     m_iButtonHoverState = hoverState;
