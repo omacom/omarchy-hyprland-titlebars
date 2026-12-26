@@ -2,7 +2,9 @@
 
 #define WLR_USE_UNSTABLE
 
+#include <algorithm>
 #include <map>
+#include <vector>
 #include <hyprland/src/render/decorations/IHyprWindowDecoration.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
 #include <hyprland/src/render/gl/GLTexture.hpp>
@@ -83,6 +85,8 @@ private:
   bool m_bFollowsDecorationMode = false;
   bool m_bWantsServerDecorations = false;
   bool m_bTitleColorChanged = false;
+  // Whether the title was last drawn for a focused window.
+  bool m_bTitleFocused = false;
   bool m_bLastEnabledState = false;
   bool m_bWindowHasFocus = false;
   std::optional<CHyprColor> m_bForcedBarColor;
@@ -94,6 +98,8 @@ private:
   WP<CWLSurfaceResource> m_appSurface;
   CHyprSignalListener m_appSurfaceCommit;
   bool m_appColorStale = true;
+  // Whether the bar was last drawn from an image, which the app's color yields to.
+  bool m_bImaged = false;
   Time::steady_tp m_lastAppColorSample{};
   SP<CEventLoopTimer> m_appColorTimer;
   Time::steady_tp m_lastFocusChange{};
@@ -143,7 +149,31 @@ private:
   void clearTopEdgeCursor();
   void handleMovement();
   void keepTitlebarReachable();
-  bool doButtonPress(Config::INTEGER barPadding, Config::INTEGER barButtonPadding, Config::INTEGER barHeight, Vector2D COORDS, bool BUTTONSRIGHT);
+  // Logical pixels, from the bar's edge on the button's own side.
+  struct SButtonSpot {
+    bool right = true;
+    float offset = 0;
+    float size = 0;
+
+    // The button's left edge in a bar of this width, which is already scaled.
+    double x(double barWidth, float scale) const { return right ? barWidth - (offset + size) * scale : offset * scale; }
+  };
+
+  struct SButtonLayout {
+    // In the order the buttons were added, as far as they fit.
+    std::vector<SButtonSpot> visible;
+    float barWidth = 0;
+    float leftRoom = 0;
+    float rightRoom = 0;
+
+    // What the buttons leave a title without: both sides, and for a centered
+    // one the wider side twice.
+    float titleRoom(bool leftAligned) const { return leftAligned ? leftRoom + rightRoom : std::max(leftRoom, rightRoom) * 2; }
+  };
+
+  SButtonLayout buttonLayout();
+  int buttonAt(const SButtonLayout &layout, const Vector2D &coords);
+  bool doButtonPress(const Vector2D &coords);
 
   CBox assignedBoxGlobal();
 
@@ -168,8 +198,6 @@ private:
 
   // for dynamic updates
   int m_iLastHeight = 0;
-
-  size_t getVisibleButtonCount(Config::INTEGER barButtonPadding, Config::INTEGER barPadding, const Vector2D &bufferSize, const float scale);
 
   friend class COmarchyFloatingBarPassElement;
 };

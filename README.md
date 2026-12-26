@@ -24,7 +24,7 @@ These are in addition to the upstream `plugin.hyprbars` titlebar settings.
 | --- | --- | --- |
 | `enabled` | false | Upstream defaults to true. Off here, so a plugin left loaded after the config stops configuring it draws nothing. |
 | `bar_app_icon` | false | Shows the app's icon in the titlebar, with the title or on its own when `bar_title_enabled` is false. Unclaimed `org.omarchy.*` windows fall back to the `omarchy` icon; windows without an icon stay blank. |
-| `bar_color_from_app` | true | Colors the bar like the top of the window's own content, sampled from its buffer a few times a second, so the bar runs into the app whatever it draws. On a see-through window the bar blurs what is behind it as the window does, and the window's shadow stays out from under it, so the two meet without a seam. Where the title color would not read on the bar, the title and button icons turn near black or near white. A `hyprbars:bar_color` rule still wins. |
+| `bar_color_from_app` | true | Colors the bar like the top of the window's own content, sampled from its buffer a few times a second, so the bar runs into the app whatever it draws. On a see-through window the bar blurs what is behind it as the window does, and the window's shadow stays out from under it, so the two meet without a seam. Where the title color would not read on the bar, the title and button icons turn near black or near white. A `hyprbars:bar_color` rule or a `bar_image` still wins, and a title on a `bar_text_plate` keeps its color. |
 | `bar_color_inactive` | transparent | Inactive titlebar color; transparent falls back to `bar_color`. |
 | `workspace_tag` | empty | When set, titlebars apply only to floating windows with this tag. Removing the tag or tiling the window immediately releases titlebar space. |
 
@@ -71,6 +71,30 @@ hl.plugin.hyprbars.add_button({
 ```
 
 The shapes share one frame, half the button's size, and one stroke, a twentieth of it, laid out in whole physical pixels at every monitor scale. `tile` is the `maximize` square split into a master pane and a stack of two. `icon` stays required: it is what a shape this build doesn't know falls back to, and what an older build shows.
+
+## Images
+
+The bar and its buttons can be drawn from image files, for looks a color and a glyph can't reach. Everything here is off until set. Paths are absolute, to an SVG or a PNG, and a file that is missing or won't load leaves what would be drawn without it.
+
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `bar_image` | empty | Drawn over `bar_color`, at the bar's height in physical pixels and stretched across its whole width. Use a design that is the same all the way along: stripes, a vertical gradient, a bevel. |
+| `bar_image_inactive` | empty | The same for a window without focus; empty uses `bar_image`. |
+| `bar_text_plate` | transparent | Color behind the title, and the app's icon with it, as tall as the title's text, so it reads over a patterned bar. |
+| `bar_text_plate_padding` | 0 | How far that plate reaches past the title on each side. |
+| `col.text_inactive` | transparent | Title color of a window without focus; transparent uses `col.text`. In Lua, `col = { text_inactive = "rgb(808080)" }`. |
+
+A button takes `image`, `image_inactive` and `image_hover`, drawn at its `size` in place of its face and its icon. The last two fall back to `image`, and a button with an `image_hover` skips the hover highlight. `align` puts a button on the `"left"` or `"right"` whatever `bar_buttons_alignment` says, so one bar can have buttons on both sides; each side fills inward in the order its buttons were added.
+
+```lua
+hl.plugin.hyprbars.add_button({
+  bg_color = "rgb(c0c0c0)", fg_color = "rgb(000000)", size = 16, icon = "×", shape = "close", align = "left",
+  image = "/path/to/close.svg", image_inactive = "/path/to/close-inactive.svg", image_hover = "/path/to/close-hover.svg",
+  action = [[hyprctl dispatch 'hl.dsp.window.close({ window = "address:%WINDOW%" })']],
+})
+```
+
+Images are kept until the config reloads, which reads the files again.
 
 ## Button hover
 

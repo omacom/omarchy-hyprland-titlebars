@@ -22,6 +22,13 @@ struct SOmarchyFloatingHyprButton {
   std::string icon = "";
   // Names an icon the plugin draws itself, in place of the icon text.
   std::string shape = "";
+  // Image files that stand in for the whole button, face and icon. The
+  // inactive and hover ones fall back to the first.
+  std::string image = "";
+  std::string imageInactive = "";
+  std::string imageHover = "";
+  // "left" or "right", or empty to follow bar_buttons_alignment.
+  std::string align = "";
   // Icon textures keyed by monitor scale x100: a window can be drawn on
   // monitors of different scales in the same frame.
   std::map<int, SP<Render::ITexture>> iconTex;
@@ -33,6 +40,8 @@ struct SOmarchyFloatingGlobalState {
   std::vector<SOmarchyFloatingHyprButton> buttons;
   std::vector<SOmarchyFloatingHyprButton> prevButtons;
   bool buttonsTouched = false;
+  // Images named in the config, by size and path, until the next reload.
+  std::map<std::string, SP<Render::ITexture>> images;
   std::vector<WP<COmarchyFloatingHyprBar>> bars;
   uint32_t nobarRuleIdx = 0;
   uint32_t barColorRuleIdx = 0;
@@ -42,16 +51,17 @@ struct SOmarchyFloatingGlobalState {
   COmarchyFloatingHyprBar *topEdgeCursorOwner = nullptr;
 
   struct {
-    SP<Config::Values::CColorValue> barColor, textColor, inactiveBarColor, inactiveButtonColor, buttonBorderColor;
+    SP<Config::Values::CColorValue> barColor, textColor, inactiveTextColor, barTextPlate, inactiveBarColor, inactiveButtonColor, buttonBorderColor;
     SP<Config::Values::CIntValue> barHeight;
     SP<Config::Values::CIntValue> barTextSize;
     SP<Config::Values::CFontWeightValue> barTextWeight;
     SP<Config::Values::CIntValue> barPadding;
+    SP<Config::Values::CIntValue> barTextPlatePadding;
     SP<Config::Values::CIntValue> barButtonPadding;
     SP<Config::Values::CIntValue> buttonRounding;
     SP<Config::Values::CIntValue> buttonBorderSize;
     SP<Config::Values::CBoolValue> barBlur, barTitleEnabled, barAppIcon, barPartOfWindow, barPrecedenceOverBorder, enabled, iconOnHover, barColorFromApp;
-    SP<Config::Values::CStringValue> barTextFont, barTextAlign, barButtonsAlignment, onDoubleClick, workspaceTag;
+    SP<Config::Values::CStringValue> barTextFont, barTextAlign, barButtonsAlignment, onDoubleClick, workspaceTag, barImage, barImageInactive;
   } config;
 
   // Declared last so listeners disconnect before state tears down.
