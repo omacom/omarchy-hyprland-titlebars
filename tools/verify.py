@@ -659,7 +659,7 @@ end
       width, height = window['size'][0] + 24, window['size'][1] + 30 + 24
       return pixel(left + (corner_x if corner_x >= 0 else width + corner_x), top + (corner_y if corner_y >= 0 else height + corner_y))
     def frame_config(image, more=''):
-      ctl('eval', f'hl.config({{ general = {{ border_size = 0 }}, plugin = {{ hyprbars = {{ frame_image = "{image}", frame_image_inactive = "{scratch}/frame-inactive.svg", frame_size = 12, frame_slice = 12 }} }} {more} }})')
+      ctl('eval', f'hl.config({{ general = {{ border_size = 0 }}, plugin = {{ hyprbars = {{ frame_image = "{image}", frame_image_inactive = "{scratch}/frame-inactive.svg", frame_size = 12, frame_slice = 12, frame_repeat = 24 }} }} {more} }})')
       time.sleep(.25)
     def maximized_top():
       ctl('dispatch', 'hl.dsp.window.fullscreen({ mode = "maximized", action = "set" })')
@@ -704,10 +704,13 @@ end
     wait_for(lambda: len(clients()) == 1, 'Frame test client did not unmap')
 
     # No room is made for an image that can't be drawn, or against the rule.
-    for bad in (scratch / 'missing.svg', scratch, '/dev/zero', config):
+    # The last is a PNG that says it is 20000 pixels a side.
+    (scratch / 'broken.svg').write_text('<svg width="48" height="48"')
+    (scratch / 'huge.png').write_bytes(b'\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x4e\x20\0\0\x4e\x20\x08\x02\0\0\0')
+    for bad in (scratch / 'missing.svg', scratch, '/dev/zero', config, scratch / 'broken.svg', scratch / 'huge.png'):
       frame_config(bad)
       assert compositor.poll() is None and maximized_top() == bare, f'{bad} left room for a frame'
-    for values in ('frame_slice = 0', 'frame_slice = 24', 'frame_size = -4'):
+    for values in ('frame_slice = 0', 'frame_repeat = 0', 'frame_repeat = 4000', 'frame_size = -4'):
       frame_config(scratch / 'frame.svg')
       ctl('eval', f'hl.config({{ plugin = {{ hyprbars = {{ {values} }} }} }})')
       time.sleep(.25)

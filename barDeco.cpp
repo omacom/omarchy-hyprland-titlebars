@@ -34,6 +34,7 @@
 #include <hyprgraphics/image/Image.hpp>
 
 #include <algorithm>
+#include <array>
 #include <climits>
 #include <filesystem>
 #include <fstream>
@@ -556,6 +557,7 @@ float COmarchyFloatingHyprBar::iconSpace() {
 
 // More than any icon or bar needs, and little enough to read while drawing.
 static constexpr size_t MAX_IMAGE_BYTES = 8 << 20;
+static constexpr uint32_t MAX_PNG_SIDE = 4096;
 
 // An SVG that fills whatever size it is drawn at, where it would otherwise keep
 // its proportions and leave the rest of the bar bare.
@@ -589,7 +591,16 @@ static std::string stretchedSVG(const std::string &path) {
 
 bool omarchyLoadable(const std::string &path) {
   std::error_code error;
-  return !path.empty() && std::filesystem::is_regular_file(path, error) && std::filesystem::file_size(path, error) <= MAX_IMAGE_BYTES && !error;
+  if (path.empty() || !std::filesystem::is_regular_file(path, error) || std::filesystem::file_size(path, error) > MAX_IMAGE_BYTES || error)
+    return false;
+
+  // A PNG starts with its signature, a chunk's length and name, and its size.
+  std::array<unsigned char, 24> head{};
+  std::ifstream(path, std::ios::binary).read(reinterpret_cast<char *>(head.data()), head.size());
+  if (!std::equal(head.begin(), head.begin() + 8, "\x89PNG\r\n\x1a\n", [](const unsigned char a, const char b) { return a == static_cast<unsigned char>(b); }))
+    return true;
+  const auto number = [&](const int at) { return uint32_t(head[at]) << 24 | head[at + 1] << 16 | head[at + 2] << 8 | head[at + 3]; };
+  return number(16) <= MAX_PNG_SIDE && number(20) <= MAX_PNG_SIDE;
 }
 
 SP<Render::ITexture> omarchyCreateTexture(cairo_surface_t *surface) {

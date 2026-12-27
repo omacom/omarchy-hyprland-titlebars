@@ -5,7 +5,7 @@
 #include <hyprland/src/render/Texture.hpp>
 
 // Whether a file is there to load: a regular one, as opening a FIFO would hang
-// the compositor, and not enormous.
+// the compositor, and not enormous, on disk or once a PNG is unpacked.
 bool omarchyLoadable(const std::string &path);
 
 // An image file at a size in physical pixels, or null when it won't load. The

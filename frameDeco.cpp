@@ -7,12 +7,10 @@
 #include <hyprland/src/render/OpenGL.hpp>
 #include <hyprland/src/render/Renderer.hpp>
 #include <hyprland/src/render/pass/TexPassElement.hpp>
-#include <hyprgraphics/image/Image.hpp>
 
+#include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <format>
-#include <fstream>
 
 #include "images.hpp"
 
@@ -22,42 +20,35 @@ static constexpr uint32_t ALL_EDGES = DECORATION_EDGE_TOP | DECORATION_EDGE_BOTT
 
 static constexpr int MAX_IMAGE_SIDE = 1024;
 
-// The side of a square image in its own pixels, or 0. An SVG says it on its
-// opening tag, and the image loader has to be told one.
-static int readImageSide(const std::string &path) {
-  if (!omarchyLoadable(path))
+// The side the config says the image has: two corners and what repeats between
+// them. 0 when that makes no frame.
+static int imageSide() {
+  const auto &CONFIG = g_pOmarchyFloatingGlobalState->config;
+  const auto SLICE = CONFIG.frameSlice->value(), REPEAT = CONFIG.frameRepeat->value();
+  if (SLICE < 1 || REPEAT < 1 || SLICE > MAX_IMAGE_SIDE || REPEAT > MAX_IMAGE_SIDE || SLICE * 2 + REPEAT > MAX_IMAGE_SIDE)
     return 0;
-  if (!path.ends_with(".svg")) {
-    Hyprgraphics::CImage image(path);
-    return image.success() && image.cairoSurface() ? std::min(image.cairoSurface()->size().x, image.cairoSurface()->size().y) : 0;
-  }
-  std::ifstream file(path, std::ios::binary);
-  std::string head(4096, '\0');
-  file.read(head.data(), head.size());
-  const auto TAG = head.find("<svg");
-  const auto WIDTH = TAG == std::string::npos ? TAG : head.find(" width=\"", TAG);
-  return WIDTH == std::string::npos ? 0 : std::atoi(head.c_str() + WIDTH + 8);
+  return CONFIG.frameSize->value() * REPEAT / SLICE > MAX_IMAGE_SIDE ? 0 : SLICE * 2 + REPEAT;
 }
 
-static int imageSide(const std::string &path) {
-  const auto [slot, fresh] = g_pOmarchyFloatingGlobalState->frameImageSides.try_emplace(path);
+static bool loads(const std::string &path) {
+  if (path.empty())
+    return false;
+  const auto [slot, fresh] = g_pOmarchyFloatingGlobalState->frameImages.try_emplace(path);
   if (fresh)
-    slot->second = readImageSide(path);
+    if (const auto SURFACE = omarchyLoadSurface(path, 16, 16, true)) {
+      cairo_surface_destroy(SURFACE);
+      slot->second = true;
+    }
   return slot->second;
 }
 
 // The image for a window, or nothing when there is none to draw.
 static std::string frameImage(const bool focused) {
   const auto &CONFIG = g_pOmarchyFloatingGlobalState->config;
-  const auto SLICE = CONFIG.frameSlice->value();
-  const auto usable = [&](const std::string &path) {
-    const int SIDE = path.empty() ? 0 : imageSide(path);
-    return SLICE > 0 && SIDE > SLICE * 2 && SIDE <= MAX_IMAGE_SIDE;
-  };
   const std::string IMAGE = CONFIG.frameImage->value(), INACTIVE = CONFIG.frameImageInactive->value();
-  if (!usable(IMAGE))
+  if (!imageSide() || !loads(IMAGE))
     return "";
-  return !focused && usable(INACTIVE) ? INACTIVE : IMAGE;
+  return !focused && loads(INACTIVE) ? INACTIVE : IMAGE;
 }
 
 COmarchyFloatingFrame::COmarchyFloatingFrame(PHLWINDOW window) : IHyprWindowDecoration(window), m_pWindow(window) {}
@@ -100,7 +91,7 @@ CBox COmarchyFloatingFrame::boxGlobal() {
   box.translate(g_pDecorationPositioner->getEdgeDefinedPoint(ALL_EDGES, m_pWindow));
   if (const auto WORKSPACE = PWINDOW->m_workspace; WORKSPACE && !(PWINDOW->m_state & Desktop::View::WINDOW_STATE_PINNED))
     box.translate(WORKSPACE->m_renderOffset->value());
-  return box;
+  return box.translate(PWINDOW->presentation().floatingOffset());
 }
 
 void COmarchyFloatingFrame::damageEntire() { g_pHyprRenderer->damageBox(boxGlobal()); }
@@ -144,83 +135,85 @@ static void roundedPath(cairo_t *cr, const double x, const double y, const doubl
   cairo_close_path(cr);
 }
 
-// Lays the image out around the smallest window that has a straight stretch of
-// every edge, and cuts that into the eight pieces drawn around any window. The corner
-// pieces reach past the curve of the window's own corners, where they show the
-// image's middle.
-static SOmarchyFloatingFrameTextures buildFrame(const std::string &path, const int slice, const int px, const int rounding, const double power) {
+// Cuts the frame of the smallest window that has a straight stretch of every
+// edge into the eight pieces drawn around any window. The corner pieces reach
+// past the curve of the window's own corners, where they show the image's middle.
+static SOmarchyFloatingFrameTextures buildFrame(const std::string &path, const int px, const int rounding, const double power) {
+  const auto &CONFIG = g_pOmarchyFloatingGlobalState->config;
   SOmarchyFloatingFrameTextures frame;
 
-  const int TILE = std::max(1, int(std::round(double(imageSide(path) - slice * 2) * px / slice)));
-  if (px < 1 || TILE > MAX_IMAGE_SIDE)
-    return frame;
+  const int TILE = std::max(1, int(std::round(double(px) * CONFIG.frameRepeat->value() / CONFIG.frameSlice->value())));
   const auto ART = omarchyLoadSurface(path, TILE + px * 2, TILE + px * 2, true);
   if (!ART)
     return frame;
 
-  // A whole number of tiles between the corners, so both ends start on one.
+  // A whole number of tiles between the corners, so both ends start on one, and
+  // one of them clear of the curve of both.
   const int CORNER = px + rounding;
-  // One of them clears the curve of both corners.
   const int CURVED = (rounding + TILE - 1) / TILE;
-  const int TILES = CURVED * 2 + 1;
-  const int SIDE = px * 2 + TILE * TILES;
-  const auto WHOLE = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, SIDE, SIDE);
-  const auto CR = cairo_create(WHOLE);
-
-  // Both arrays: the first corner, the repeated middle, the last corner.
-  const int FROM[] = {0, px, px + TILE}, LENGTH[] = {px, TILE, px};
-  const auto start = [&](const int i) { return i == 0 ? 0 : i <= TILES ? px + (i - 1) * TILE : SIDE - px; };
-  const auto part = [&](const int i) { return i == 0 ? 0 : i <= TILES ? 1 : 2; };
-  for (int row = 0; row <= TILES + 1; ++row)
-    for (int column = 0; column <= TILES + 1; ++column) {
-      const int X = start(column), Y = start(row), C = part(column), R = part(row);
-      cairo_set_source_surface(CR, ART, X - FROM[C], Y - FROM[R]);
-      cairo_pattern_set_filter(cairo_get_source(CR), CAIRO_FILTER_NEAREST);
-      cairo_rectangle(CR, X, Y, LENGTH[C], LENGTH[R]);
-      cairo_fill(CR);
-    }
-
-  // Rounded like the window outside, and open inside, a pixel under the window
-  // so no light gets through along the curve.
-  cairo_set_operator(CR, CAIRO_OPERATOR_DEST_IN);
-  if (rounding > 0) {
-    roundedPath(CR, 0, 0, SIDE, SIDE, CORNER, power);
-    cairo_set_source_rgba(CR, 1, 1, 1, 1);
-    cairo_fill(CR);
-  }
-  cairo_set_operator(CR, CAIRO_OPERATOR_CLEAR);
-  const int UNDER = rounding > 0 ? 1 : 0;
-  roundedPath(CR, px + UNDER, px + UNDER, SIDE - (px + UNDER) * 2, SIDE - (px + UNDER) * 2, std::max(0, rounding - UNDER), power);
-  cairo_fill(CR);
-  cairo_destroy(CR);
-  cairo_surface_flush(WHOLE);
-  cairo_surface_destroy(ART);
+  const int MIDDLE = TILE * (CURVED * 2 + 1);
+  const int SIDE = px * 2 + MIDDLE;
 
   const auto cut = [&](const int x, const int y, const int w, const int h) {
     const auto PIECE = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
-    const auto PCR = cairo_create(PIECE);
-    cairo_set_source_surface(PCR, WHOLE, -x, -y);
-    cairo_paint(PCR);
-    cairo_destroy(PCR);
+    const auto CR = cairo_create(PIECE);
+    cairo_translate(CR, -x, -y);
+
+    // The first corner, the repeated middle and the last corner, both ways:
+    // where each is in the image and in the frame.
+    const int FROM[] = {0, px, px + TILE}, SPAN[] = {px, TILE, px}, TO[] = {0, px, px + MIDDLE}, LENGTH[] = {px, MIDDLE, px};
+    for (int row = 0; row < 3; ++row)
+      for (int column = 0; column < 3; ++column) {
+        const auto PART = cairo_surface_create_for_rectangle(ART, FROM[column], FROM[row], SPAN[column], SPAN[row]);
+        cairo_set_source_surface(CR, PART, TO[column], TO[row]);
+        cairo_pattern_set_extend(cairo_get_source(CR), CAIRO_EXTEND_REPEAT);
+        cairo_pattern_set_filter(cairo_get_source(CR), CAIRO_FILTER_NEAREST);
+        cairo_rectangle(CR, TO[column], TO[row], LENGTH[column], LENGTH[row]);
+        cairo_fill(CR);
+        cairo_surface_destroy(PART);
+      }
+
+    // Rounded like the window outside, and open inside, a pixel under the
+    // window so no light gets through along the curve.
+    const int UNDER = rounding > 0 ? 1 : 0;
+    if (rounding > 0) {
+      cairo_set_operator(CR, CAIRO_OPERATOR_DEST_IN);
+      cairo_set_source_rgba(CR, 1, 1, 1, 1);
+      roundedPath(CR, 0, 0, SIDE, SIDE, CORNER, power);
+      cairo_fill(CR);
+    }
+    cairo_set_operator(CR, CAIRO_OPERATOR_CLEAR);
+    roundedPath(CR, px + UNDER, px + UNDER, SIDE - (px + UNDER) * 2, SIDE - (px + UNDER) * 2, std::max(0, rounding - UNDER), power);
+    cairo_fill(CR);
+
+    cairo_destroy(CR);
     cairo_surface_flush(PIECE);
     const auto TEXTURE = omarchyCreateTexture(PIECE);
     cairo_surface_destroy(PIECE);
     return TEXTURE;
   };
-  const int MIDDLE = px + CURVED * TILE;
-  const int FAR = SIDE - CORNER;
-  frame.tile = TILE;
+
+  const int FAR = SIDE - CORNER, STRAIGHT = px + CURVED * TILE;
   frame.corners = {cut(0, 0, CORNER, CORNER), cut(FAR, 0, CORNER, CORNER), cut(0, FAR, CORNER, CORNER), cut(FAR, FAR, CORNER, CORNER)};
-  frame.edges = {cut(MIDDLE, 0, TILE, px), cut(MIDDLE, SIDE - px, TILE, px), cut(0, MIDDLE, px, TILE), cut(SIDE - px, MIDDLE, px, TILE)};
-  cairo_surface_destroy(WHOLE);
+  frame.edges = {cut(STRAIGHT, 0, TILE, px), cut(STRAIGHT, SIDE - px, TILE, px), cut(0, STRAIGHT, px, TILE), cut(SIDE - px, STRAIGHT, px, TILE)};
+  cairo_surface_destroy(ART);
+
+  const auto made = [](const auto &texture) { return texture && texture->m_texID != 0; };
+  if (std::ranges::all_of(frame.corners, made) && std::ranges::all_of(frame.edges, made))
+    frame.tile = TILE;
   return frame;
 }
 
 static const SOmarchyFloatingFrameTextures &frameTextures(const std::string &path, const int px, const int rounding, const double power) {
-  const int SLICE = g_pOmarchyFloatingGlobalState->config.frameSlice->value();
-  const auto [slot, fresh] = g_pOmarchyFloatingGlobalState->frameTextures.try_emplace(std::format("{}:{}:{}:{}:{}", SLICE, px, rounding, power, path));
+  auto &cache = g_pOmarchyFloatingGlobalState->frameTextures;
+  const auto KEY = std::format("{}:{}:{}:{}", px, rounding, power, path);
+  // One for each image, monitor scale and rounding in use, so this many are
+  // mostly of a rounding that is being changed.
+  if (cache.size() >= 32 && !cache.contains(KEY))
+    cache.clear();
+  const auto [slot, fresh] = cache.try_emplace(KEY);
   if (fresh || (slot->second.tile && slot->second.corners[0]->m_texID == 0))
-    slot->second = buildFrame(path, SLICE, px, rounding, power);
+    slot->second = buildFrame(path, px, rounding, power);
   return slot->second;
 }
 
@@ -230,27 +223,32 @@ void COmarchyFloatingFrame::renderPass(Render::CRenderContext &ctx, PHLMONITOR m
   if (!PWINDOW || GLOBAL.w < 1 || GLOBAL.h < 1)
     return;
 
-  CBox outer = GLOBAL;
-  outer.translate(PWINDOW->presentation().floatingOffset() - monitor->m_position).scale(monitor->m_scale).round();
+  // Both rounded to whole pixels on their own, as the window inside is, so at a
+  // fractional scale an edge can be a pixel wider or narrower than the next.
+  CBox outer = GLOBAL, inner = GLOBAL;
+  inner.expand(-m_iLastSize);
+  for (auto *box : {&outer, &inner})
+    box->translate(-monitor->m_position).scale(monitor->m_scale).round();
 
-  const int PX = std::round(m_iLastSize * monitor->m_scale);
   const auto RADIUS = PWINDOW->presentation().rounding();
   const int ROUNDING = RADIUS > 0 ? std::round((RADIUS + PWINDOW->presentation().borderSize()) * monitor->m_scale) : 0;
-  const int CORNER = PX + ROUNDING;
-  if (outer.w < CORNER * 2 || outer.h < CORNER * 2)
+  if (inner.w < ROUNDING * 2 || inner.h < ROUNDING * 2)
     return;
 
   const auto IMAGE = frameImage(PWINDOW == Desktop::focusState()->window());
   if (IMAGE.empty())
     return;
-  const auto &FRAME = frameTextures(IMAGE, PX, ROUNDING, PWINDOW->presentation().roundingPower());
+  const auto &FRAME = frameTextures(IMAGE, std::max(1, int(std::round(m_iLastSize * monitor->m_scale))), ROUNDING, PWINDOW->presentation().roundingPower());
   if (!FRAME.tile)
     return;
 
-  const double RIGHT = outer.x + outer.w - CORNER, BOTTOM = outer.y + outer.h - CORNER;
-  const Vector2D AT[] = {{outer.x, outer.y}, {RIGHT, outer.y}, {outer.x, BOTTOM}, {RIGHT, BOTTOM}};
-  for (int i = 0; i < 4; ++i)
-    g_pHyprOpenGL->renderTexture(ctx, FRAME.corners[i], CBox{AT[i], Vector2D(CORNER, CORNER)}, {.a = a});
+  // Where the first corner, the edge between and the last corner start and end.
+  const double X[] = {outer.x, inner.x + ROUNDING, inner.x + inner.w - ROUNDING, outer.x + outer.w};
+  const double Y[] = {outer.y, inner.y + ROUNDING, inner.y + inner.h - ROUNDING, outer.y + outer.h};
+  for (int i = 0; i < 4; ++i) {
+    const int COLUMN = i % 2 * 2, ROW = i / 2 * 2;
+    g_pHyprOpenGL->renderTexture(ctx, FRAME.corners[i], {X[COLUMN], Y[ROW], X[COLUMN + 1] - X[COLUMN], Y[ROW + 1] - Y[ROW]}, {.a = a});
+  }
 
   // A whole number of tiles fits between the corners, stretched a touch to do
   // so. A corner piece covers the start of the first and the end of the last.
@@ -258,9 +256,8 @@ void COmarchyFloatingFrame::renderPass(Render::CRenderContext &ctx, PHLMONITOR m
     const double LENGTH = across ? box.w : box.h;
     if (LENGTH < 1)
       return;
-    const double COVERED = double(ROUNDING) / FRAME.tile;
-    const double TILES = std::max(std::ceil(COVERED * 2 + 0.01), std::round((LENGTH + ROUNDING * 2) / FRAME.tile));
-    const double FROM = COVERED, TO = TILES - COVERED;
+    const double FROM = double(ROUNDING) / FRAME.tile;
+    const double TO = std::max(std::ceil(FROM * 2 + 0.01), std::round((LENGTH + ROUNDING * 2) / FRAME.tile)) - FROM;
     g_pHyprOpenGL->renderTexture(ctx, texture, box,
                                  {
                                      .a = a,
@@ -271,11 +268,11 @@ void COmarchyFloatingFrame::renderPass(Render::CRenderContext &ctx, PHLMONITOR m
                                      .primarySurfaceUVBottomRight = across ? Vector2D(TO, 1.0) : Vector2D(1.0, TO),
                                  });
   };
-  const double W = outer.w - CORNER * 2, H = outer.h - CORNER * 2;
-  edge(FRAME.edges[0], {outer.x + CORNER, outer.y, W, double(PX)}, true);
-  edge(FRAME.edges[1], {outer.x + CORNER, outer.y + outer.h - PX, W, double(PX)}, true);
-  edge(FRAME.edges[2], {outer.x, outer.y + CORNER, double(PX), H}, false);
-  edge(FRAME.edges[3], {outer.x + outer.w - PX, outer.y + CORNER, double(PX), H}, false);
+  const double RIGHT = inner.x + inner.w, BOTTOM = inner.y + inner.h;
+  edge(FRAME.edges[0], {X[1], outer.y, X[2] - X[1], inner.y - outer.y}, true);
+  edge(FRAME.edges[1], {X[1], BOTTOM, X[2] - X[1], Y[3] - BOTTOM}, true);
+  edge(FRAME.edges[2], {outer.x, Y[1], inner.x - outer.x, Y[2] - Y[1]}, false);
+  edge(FRAME.edges[3], {RIGHT, Y[1], X[3] - RIGHT, Y[2] - Y[1]}, false);
 }
 
 std::vector<UP<IPassElement>> COmarchyFloatingFramePassElement::draw(Render::CRenderContext &ctx) {
@@ -291,8 +288,5 @@ std::optional<CBox> COmarchyFloatingFramePassElement::boundingBox(Render::CRende
   const auto MONITOR = ctx.m_data.pMonitor.lock();
   if (!DECO || !MONITOR)
     return std::nullopt;
-  CBox box = DECO->boxGlobal();
-  if (const auto WINDOW = DECO->getOwner())
-    box.translate(WINDOW->presentation().floatingOffset());
-  return box.translate(-MONITOR->m_position).expand(2);
+  return DECO->boxGlobal().translate(-MONITOR->m_position).expand(2);
 }

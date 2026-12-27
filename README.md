@@ -101,15 +101,16 @@ A frame goes around the window and its titlebar, drawn from one square image cut
 
 | Option | Default | Behavior |
 | --- | --- | --- |
-| `frame_image` | empty | An SVG or a PNG, at most 1024 pixels a side. An SVG has to say its `width` in plain pixels. One that can't be drawn leaves no frame and no room for it. |
+| `frame_image` | empty | An SVG or a PNG. One that can't be drawn leaves no frame and no room for it. |
 | `frame_image_inactive` | empty | The same for a window without focus; empty uses `frame_image`. |
 | `frame_size` | 12 | Width of the frame, up to 128. |
-| `frame_slice` | 12 | Side of the image's corners in its own pixels. What is left between them is what repeats. |
+| `frame_slice` | 12 | Side of the image's corners, in its own pixels. |
+| `frame_repeat` | 12 | Length of what repeats between the corners, in its own pixels. The image is square, so its side is this and two corners, at most 1024. |
 
 ```lua
 hl.config({
   general = { border_size = 0, extend_border_grab_area = 16 },
-  plugin = { hyprbars = { frame_image = "/path/to/knit.svg", frame_size = 15, frame_slice = 20 } },
+  plugin = { hyprbars = { frame_image = "/path/to/knit.svg", frame_size = 15, frame_slice = 20, frame_repeat = 24 } },
 })
 ```
 

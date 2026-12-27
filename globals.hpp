@@ -53,8 +53,8 @@ struct SOmarchyFloatingGlobalState {
   // Images named in the config, by size and path, until the next reload.
   std::map<std::string, SP<Render::ITexture>> images;
   std::map<std::string, SOmarchyFloatingFrameTextures> frameTextures;
-  // The sides of the frame images in their own pixels, 0 for one that won't load.
-  std::map<std::string, int> frameImageSides;
+  // Whether each frame image loads.
+  std::map<std::string, bool> frameImages;
   std::vector<WP<COmarchyFloatingHyprBar>> bars;
   std::vector<WP<COmarchyFloatingFrame>> frames;
   uint32_t noframeRuleIdx = 0;
@@ -77,7 +77,7 @@ struct SOmarchyFloatingGlobalState {
     SP<Config::Values::CIntValue> buttonBorderSize;
     SP<Config::Values::CBoolValue> barBlur, barTitleEnabled, barAppIcon, barPartOfWindow, barPrecedenceOverBorder, enabled, iconOnHover;
     SP<Config::Values::CStringValue> barTextFont, barTextAlign, barButtonsAlignment, onDoubleClick, workspaceTag, barImage, barImageInactive, frameImage, frameImageInactive;
-    SP<Config::Values::CIntValue> frameSize, frameSlice;
+    SP<Config::Values::CIntValue> frameSize, frameSlice, frameRepeat;
   } config;
 
   // Declared last so listeners disconnect before state tears down.
