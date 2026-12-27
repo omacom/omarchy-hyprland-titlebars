@@ -27,6 +27,7 @@
 
 #include "appName.hpp"
 #include "barDeco.hpp"
+#include "frameDeco.hpp"
 #include "globals.hpp"
 #include <hyprland/src/pointer/cursor/CursorShapeOverrideController.hpp>
 
@@ -51,6 +52,11 @@ static void onNewWindow(PHLWINDOW window) {
   g_pOmarchyFloatingGlobalState->bars.emplace_back(bar);
   bar->m_self = bar;
   HyprlandAPI::addWindowDecoration(OMARCHY_FLOATING_PHANDLE, window, std::move(bar));
+
+  auto frame = makeShared<COmarchyFloatingFrame>(window);
+  g_pOmarchyFloatingGlobalState->frames.emplace_back(frame);
+  frame->m_self = frame;
+  HyprlandAPI::addWindowDecoration(OMARCHY_FLOATING_PHANDLE, window, std::move(frame));
 }
 
 static void onPreConfigReload() {
@@ -81,17 +87,27 @@ static void onConfigReloaded() {
   g_pOmarchyFloatingGlobalState->prevButtons.clear();
   g_pOmarchyFloatingGlobalState->buttonsTouched = false;
   g_pOmarchyFloatingGlobalState->images.clear();
+  g_pOmarchyFloatingGlobalState->frameTextures.clear();
   refreshFonts();
 
   for (auto &b : g_pOmarchyFloatingGlobalState->bars) {
     if (const auto bar = b.lock())
       bar->onConfigReloaded();
   }
+  for (auto &f : g_pOmarchyFloatingGlobalState->frames) {
+    if (const auto frame = f.lock())
+      frame->refresh();
+  }
 }
 
 static void onUpdateWindowRules(PHLWINDOW window) {
   if (!g_pOmarchyFloatingGlobalState)
     return;
+
+  for (auto &f : g_pOmarchyFloatingGlobalState->frames) {
+    if (const auto frame = f.lock(); frame && frame->getOwner() == window)
+      frame->refresh();
+  }
 
   for (auto &b : g_pOmarchyFloatingGlobalState->bars) {
     const auto bar = b.lock();
@@ -282,7 +298,18 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
   state->config.workspaceTag =
       makeShared<Config::Values::CStringValue>("plugin:hyprbars:workspace_tag", "Restrict bars to windows with this tag", "");
 
+  state->config.frameImage =
+      makeShared<Config::Values::CStringValue>("plugin:hyprbars:frame_image", "Square SVG or PNG cut in nine to frame every window; empty means no frame", "");
+  state->config.frameImageInactive =
+      makeShared<Config::Values::CStringValue>("plugin:hyprbars:frame_image_inactive", "Inactive window's frame; empty means use frame_image", "");
+  state->config.frameSize = makeShared<Config::Values::CIntValue>("plugin:hyprbars:frame_size", "Width of the frame", 12);
+  state->config.frameSlice = makeShared<Config::Values::CIntValue>("plugin:hyprbars:frame_slice", "Side of the frame image's corners, in its own pixels", 12);
+
   const SP<Config::Values::IValue> configValues[] = {
+      state->config.frameImage,
+      state->config.frameImageInactive,
+      state->config.frameSize,
+      state->config.frameSlice,
       state->config.barColor,
       state->config.textColor,
       state->config.inactiveTextColor,
@@ -324,6 +351,7 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
 
   g_pOmarchyFloatingGlobalState = std::move(state);
   g_pOmarchyFloatingGlobalState->nobarRuleIdx = Desktop::Rule::windowEffects()->registerEffect("hyprbars:no_bar");
+  g_pOmarchyFloatingGlobalState->noframeRuleIdx = Desktop::Rule::windowEffects()->registerEffect("hyprbars:no_frame");
   g_pOmarchyFloatingGlobalState->barColorRuleIdx = Desktop::Rule::windowEffects()->registerEffect("hyprbars:bar_color");
   g_pOmarchyFloatingGlobalState->titleColorRuleIdx = Desktop::Rule::windowEffects()->registerEffect("hyprbars:title_color");
 
@@ -360,15 +388,24 @@ static void exitOmarchyFloating() {
       HyprlandAPI::removeWindowDecoration(OMARCHY_FLOATING_PHANDLE, bar.get());
   }
 
+  const auto existingFrames = g_pOmarchyFloatingGlobalState->frames;
+  for (auto &f : existingFrames) {
+    if (const auto frame = f.lock())
+      HyprlandAPI::removeWindowDecoration(OMARCHY_FLOATING_PHANDLE, frame.get());
+  }
+
   for (auto &m : State::monitorState()->monitors())
     m->m_scheduledRecalc = true;
 
-  if (g_pHyprRenderer)
+  if (g_pHyprRenderer) {
     g_pHyprRenderer->context().m_pass.removeAllOfType("COmarchyFloatingBarPassElement");
+    g_pHyprRenderer->context().m_pass.removeAllOfType("COmarchyFloatingFramePassElement");
+  }
 
   Desktop::Rule::windowEffects()->unregisterEffect(g_pOmarchyFloatingGlobalState->barColorRuleIdx);
   Desktop::Rule::windowEffects()->unregisterEffect(g_pOmarchyFloatingGlobalState->titleColorRuleIdx);
   Desktop::Rule::windowEffects()->unregisterEffect(g_pOmarchyFloatingGlobalState->nobarRuleIdx);
+  Desktop::Rule::windowEffects()->unregisterEffect(g_pOmarchyFloatingGlobalState->noframeRuleIdx);
   g_pOmarchyFloatingGlobalState.reset();
 }
 

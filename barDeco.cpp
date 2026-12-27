@@ -30,6 +30,7 @@
 #include <hyprland/src/pointer/cursor/CursorShapeOverrideController.hpp>
 #include "appName.hpp"
 #include "decorationMode.hpp"
+#include "images.hpp"
 #include <hyprgraphics/image/Image.hpp>
 
 #include <algorithm>
@@ -586,8 +587,7 @@ static std::string stretchedSVG(const std::string &path) {
   return svg;
 }
 
-// A texture that knows whether anything can show through it.
-static SP<Render::ITexture> createTexture(cairo_surface_t *surface) {
+SP<Render::ITexture> omarchyCreateTexture(cairo_surface_t *surface) {
   const auto TEXTURE = g_pHyprRenderer->createTexture(surface);
   if (!TEXTURE)
     return nullptr;
@@ -610,7 +610,7 @@ static SP<Render::ITexture> createTexture(cairo_surface_t *surface) {
 // at the size it will show. Any other image loads at its own size, often 256px,
 // and the GPU shrinking that tenfold samples it without filtering into jagged
 // edges, so cairo scales it down first.
-static SP<Render::ITexture> loadImage(const std::string &path, const int width, const int height, const bool stretch) {
+cairo_surface_t *omarchyLoadSurface(const std::string &path, const int width, const int height, const bool stretch) {
   if (path.empty() || width < 1 || height < 1)
     return nullptr;
 
@@ -642,7 +642,7 @@ static SP<Render::ITexture> loadImage(const std::string &path, const int width, 
   if (SOURCEW <= 0 || SOURCEH <= 0)
     return nullptr;
   if (SOURCEW == width && SOURCEH == height)
-    return createTexture(SOURCE);
+    return cairo_surface_reference(SOURCE);
 
   const auto SCALED = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
   // Cairo won't make one past 32767 pixels, as an enormous bar_height asks for.
@@ -665,8 +665,15 @@ static SP<Render::ITexture> loadImage(const std::string &path, const int width, 
   cairo_destroy(CAIRO);
   cairo_surface_flush(SCALED);
 
-  const auto TEXTURE = createTexture(SCALED);
-  cairo_surface_destroy(SCALED);
+  return SCALED;
+}
+
+static SP<Render::ITexture> loadImage(const std::string &path, const int width, const int height, const bool stretch) {
+  const auto SURFACE = omarchyLoadSurface(path, width, height, stretch);
+  if (!SURFACE)
+    return nullptr;
+  const auto TEXTURE = omarchyCreateTexture(SURFACE);
+  cairo_surface_destroy(SURFACE);
   return TEXTURE;
 }
 

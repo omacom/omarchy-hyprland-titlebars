@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <map>
 
 #include <hyprland/src/plugins/PluginAPI.hpp>
@@ -35,6 +36,15 @@ struct SOmarchyFloatingHyprButton {
 };
 
 class COmarchyFloatingHyprBar;
+class COmarchyFloatingFrame;
+
+struct SOmarchyFloatingFrameTextures {
+  // How long an edge runs before it repeats, in physical pixels. 0 when the
+  // image won't load.
+  int tile = 0;
+  // Top left, top right, bottom left, bottom right; top, bottom, left, right.
+  std::array<SP<Render::ITexture>, 4> corners, edges;
+};
 
 struct SOmarchyFloatingGlobalState {
   std::vector<SOmarchyFloatingHyprButton> buttons;
@@ -42,7 +52,10 @@ struct SOmarchyFloatingGlobalState {
   bool buttonsTouched = false;
   // Images named in the config, by size and path, until the next reload.
   std::map<std::string, SP<Render::ITexture>> images;
+  std::map<std::string, SOmarchyFloatingFrameTextures> frameTextures;
   std::vector<WP<COmarchyFloatingHyprBar>> bars;
+  std::vector<WP<COmarchyFloatingFrame>> frames;
+  uint32_t noframeRuleIdx = 0;
   uint32_t nobarRuleIdx = 0;
   uint32_t barColorRuleIdx = 0;
   uint32_t titleColorRuleIdx = 0;
@@ -61,7 +74,8 @@ struct SOmarchyFloatingGlobalState {
     SP<Config::Values::CIntValue> buttonRounding;
     SP<Config::Values::CIntValue> buttonBorderSize;
     SP<Config::Values::CBoolValue> barBlur, barTitleEnabled, barAppIcon, barPartOfWindow, barPrecedenceOverBorder, enabled, iconOnHover;
-    SP<Config::Values::CStringValue> barTextFont, barTextAlign, barButtonsAlignment, onDoubleClick, workspaceTag, barImage, barImageInactive;
+    SP<Config::Values::CStringValue> barTextFont, barTextAlign, barButtonsAlignment, onDoubleClick, workspaceTag, barImage, barImageInactive, frameImage, frameImageInactive;
+    SP<Config::Values::CIntValue> frameSize, frameSlice;
   } config;
 
   // Declared last so listeners disconnect before state tears down.
