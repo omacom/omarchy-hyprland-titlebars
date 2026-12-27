@@ -2,8 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <numbers>
+#include <vector>
 
 bool omarchyUseTrafficLightStyle(const bool trafficLightButtons) { return trafficLightButtons; }
 
@@ -64,30 +64,55 @@ unsigned int omarchyTrafficGroupHoverMask(const std::span<const SOmarchyButtonRe
   if (!std::isfinite(cursorX) || !std::isfinite(cursorY))
     return 0;
 
-  struct SideBounds {
-    bool   any  = false;
-    double minX = std::numeric_limits<double>::infinity();
-    double minY = std::numeric_limits<double>::infinity();
-    double maxX = -std::numeric_limits<double>::infinity();
-    double maxY = -std::numeric_limits<double>::infinity();
-  };
-
-  SideBounds sides[2];
+  std::vector<const SOmarchyButtonRect *> sides[2];
   for (const auto &button : buttons) {
     if (!std::isfinite(button.x) || !std::isfinite(button.y) || !std::isfinite(button.size) || button.size <= 0.0)
       continue;
-    auto &side = sides[button.right ? 1 : 0];
-    side.any = true;
-    side.minX = std::min(side.minX, button.x);
-    side.minY = std::min(side.minY, button.y);
-    side.maxX = std::max(side.maxX, button.x + button.size);
-    side.maxY = std::max(side.maxY, button.y + button.size);
+    sides[button.right ? 1 : 0].push_back(&button);
   }
 
   unsigned int mask = 0;
   for (unsigned int i = 0; i < 2; ++i) {
-    const auto &side = sides[i];
-    if (side.any && cursorX >= side.minX && cursorX < side.maxX && cursorY >= side.minY && cursorY < side.maxY)
+    auto &side = sides[i];
+    std::sort(side.begin(), side.end(), [](const SOmarchyButtonRect *a, const SOmarchyButtonRect *b) { return a->x < b->x; });
+
+    bool   hovered = false;
+    bool   inRun   = false;
+    double minX    = 0.0;
+    double minY    = 0.0;
+    double maxX    = 0.0;
+    double maxY    = 0.0;
+
+    const auto flushRun = [&]() {
+      if (inRun && cursorX >= minX && cursorX < maxX && cursorY >= minY && cursorY < maxY)
+        hovered = true;
+      inRun = false;
+    };
+
+    for (const auto *button : side) {
+      if (!button->trafficLight) {
+        flushRun();
+        if (hovered)
+          break;
+        continue;
+      }
+
+      if (!inRun) {
+        inRun = true;
+        minX  = button->x;
+        minY  = button->y;
+        maxX  = button->x + button->size;
+        maxY  = button->y + button->size;
+      } else {
+        minX = std::min(minX, button->x);
+        minY = std::min(minY, button->y);
+        maxX = std::max(maxX, button->x + button->size);
+        maxY = std::max(maxY, button->y + button->size);
+      }
+    }
+    flushRun();
+
+    if (hovered)
       mask |= 1u << i;
   }
   return mask;

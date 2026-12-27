@@ -117,6 +117,37 @@ void testHoverGroupAndInactiveState() {
   EXPECT(!omarchyTrafficGroupIsHovered(rightBtn, false));
   EXPECT(omarchyTrafficGroupIsHovered(rightBtn, true));
 
+  // A non-light (e.g. image-only) button between traffic lights splits the hover
+  // runs so hovering the image button or its adjacent gaps does not activate the
+  // lights, while hovering a light or empty padding between adjacent lights does.
+  const std::vector<SOmarchyButtonRect> mixed = {
+      // Two adjacent left traffic lights: x in [10,22), [30,42)
+      {.right = false, .x = 10.0, .y = 9.0, .size = 12.0, .trafficLight = true},
+      {.right = false, .x = 30.0, .y = 9.0, .size = 12.0, .trafficLight = true},
+      // Image-only button between light 2 and light 3: x in [50,62)
+      {.right = false, .x = 50.0, .y = 9.0, .size = 12.0, .trafficLight = false},
+      // Third left traffic light after the image button: x in [70,82)
+      {.right = false, .x = 70.0, .y = 9.0, .size = 12.0, .trafficLight = true},
+      // Right side in layout order (right-to-left): light, image button, light
+      {.right = true, .x = 578.0, .y = 9.0, .size = 12.0, .trafficLight = true},
+      {.right = true, .x = 558.0, .y = 9.0, .size = 12.0, .trafficLight = false},
+      {.right = true, .x = 538.0, .y = 9.0, .size = 12.0, .trafficLight = true},
+  };
+
+  EXPECT(omarchyTrafficGroupIsHovered(omarchyTrafficGroupHoverMask(mixed, 15.0, 15.0), false));
+  EXPECT(omarchyTrafficGroupIsHovered(omarchyTrafficGroupHoverMask(mixed, 26.0, 15.0), false));
+  EXPECT(omarchyTrafficGroupIsHovered(omarchyTrafficGroupHoverMask(mixed, 36.0, 15.0), false));
+  EXPECT(omarchyTrafficGroupHoverMask(mixed, 46.0, 15.0) == 0);
+  EXPECT(omarchyTrafficGroupHoverMask(mixed, 56.0, 15.0) == 0);
+  EXPECT(omarchyTrafficGroupHoverMask(mixed, 66.0, 15.0) == 0);
+  EXPECT(omarchyTrafficGroupIsHovered(omarchyTrafficGroupHoverMask(mixed, 76.0, 15.0), false));
+
+  EXPECT(omarchyTrafficGroupIsHovered(omarchyTrafficGroupHoverMask(mixed, 584.0, 15.0), true));
+  EXPECT(omarchyTrafficGroupHoverMask(mixed, 574.0, 15.0) == 0);
+  EXPECT(omarchyTrafficGroupHoverMask(mixed, 564.0, 15.0) == 0);
+  EXPECT(omarchyTrafficGroupHoverMask(mixed, 554.0, 15.0) == 0);
+  EXPECT(omarchyTrafficGroupIsHovered(omarchyTrafficGroupHoverMask(mixed, 544.0, 15.0), true));
+
   // Unfocused color + hover reveal behavior.
   EXPECT(omarchyTrafficLightUseInactiveColor(false, false, true));
   EXPECT(!omarchyTrafficLightUseInactiveColor(false, true, true));

@@ -26,10 +26,11 @@ struct SOmarchyTrafficLightMetrics {
 };
 
 struct SOmarchyButtonRect {
-  bool   right = true;
-  double x     = 0.0;
-  double y     = 0.0;
-  double size  = 0.0;
+  bool   right        = true;
+  double x            = 0.0;
+  double y            = 0.0;
+  double size         = 0.0;
+  bool   trafficLight = true;
 };
 
 enum class EOmarchyTrafficLightGlyph {
@@ -62,9 +63,10 @@ EOmarchyTrafficLightGlyph omarchyResolveTrafficLightGlyph(std::string_view shape
 // transparent margin around the circle to avoid clipping and edge bleed.
 SOmarchyTrafficLightMetrics omarchyTrafficLightMetrics(float buttonSize, float scale);
 
-// 2-bit hover mask (bit 0 = left group, bit 1 = right group) for the bounding
-// box of each side's traffic-light cluster so moving across inter-light gaps
-// does not flicker glyphs.
+// 2-bit hover mask (bit 0 = left group, bit 1 = right group) for contiguous
+// runs of traffic-light buttons on each side so moving across inter-light gaps
+// does not flicker glyphs, while non-traffic-light buttons split runs and do
+// not activate the lights.
 unsigned int omarchyTrafficGroupHoverMask(std::span<const SOmarchyButtonRect> buttons, double cursorX, double cursorY);
 
 bool omarchyTrafficGroupIsHovered(unsigned int mask, bool right);

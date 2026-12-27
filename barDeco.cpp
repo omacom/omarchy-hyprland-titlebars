@@ -837,11 +837,10 @@ unsigned int COmarchyFloatingHyprBar::trafficGroupHoverMask(const SButtonLayout 
   for (size_t i = 0; i < layout.visible.size(); ++i) {
     const auto &button = g_pOmarchyFloatingGlobalState->buttons[i];
     const bool hovered = i < 32 && (hoverState & (1u << i));
-    if (buttonImage(button, focused, hovered, scale).texture)
-      continue;
+    const bool isTrafficLight = !buttonImage(button, focused, hovered, scale).texture;
     const auto &spot = layout.visible[i];
     const auto pos = Vector2D{spot.x(layout.barWidth, 1.0f), (HEIGHT - spot.size) / 2.0}.floor();
-    rects.push_back({.right = spot.right, .x = pos.x, .y = pos.y, .size = spot.size});
+    rects.push_back({.right = spot.right, .x = pos.x, .y = pos.y, .size = spot.size, .trafficLight = isTrafficLight});
   }
 
   const auto coords = cursorRelativeToBar();
