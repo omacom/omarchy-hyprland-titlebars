@@ -53,6 +53,8 @@ struct SOmarchyFloatingGlobalState {
   // Images named in the config, by size and path, until the next reload.
   std::map<std::string, SP<Render::ITexture>> images;
   std::map<std::string, SOmarchyFloatingFrameTextures> frameTextures;
+  // The sides of the frame images in their own pixels, 0 for one that won't load.
+  std::map<std::string, int> frameImageSides;
   std::vector<WP<COmarchyFloatingHyprBar>> bars;
   std::vector<WP<COmarchyFloatingFrame>> frames;
   uint32_t noframeRuleIdx = 0;

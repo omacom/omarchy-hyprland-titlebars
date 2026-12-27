@@ -587,6 +587,11 @@ static std::string stretchedSVG(const std::string &path) {
   return svg;
 }
 
+bool omarchyLoadable(const std::string &path) {
+  std::error_code error;
+  return !path.empty() && std::filesystem::is_regular_file(path, error) && std::filesystem::file_size(path, error) <= MAX_IMAGE_BYTES && !error;
+}
+
 SP<Render::ITexture> omarchyCreateTexture(cairo_surface_t *surface) {
   const auto TEXTURE = g_pHyprRenderer->createTexture(surface);
   if (!TEXTURE)
@@ -611,15 +616,10 @@ SP<Render::ITexture> omarchyCreateTexture(cairo_surface_t *surface) {
 // and the GPU shrinking that tenfold samples it without filtering into jagged
 // edges, so cairo scales it down first.
 cairo_surface_t *omarchyLoadSurface(const std::string &path, const int width, const int height, const bool stretch) {
-  if (path.empty() || width < 1 || height < 1)
+  if (width < 1 || height < 1)
     return nullptr;
 
-  // Only a regular file: opening a FIFO would hang the compositor.
-  std::error_code error;
-  if (!std::filesystem::is_regular_file(path, error))
-    return nullptr;
-  const auto BYTES = std::filesystem::file_size(path, error);
-  if (error || BYTES > MAX_IMAGE_BYTES)
+  if (!omarchyLoadable(path))
     return nullptr;
 
   const Vector2D SIZE{width, height};

@@ -11,7 +11,6 @@
 
 #include <cmath>
 #include <cstdlib>
-#include <filesystem>
 #include <format>
 #include <fstream>
 
@@ -20,6 +19,46 @@
 using namespace Render::GL;
 
 static constexpr uint32_t ALL_EDGES = DECORATION_EDGE_TOP | DECORATION_EDGE_BOTTOM | DECORATION_EDGE_LEFT | DECORATION_EDGE_RIGHT;
+
+static constexpr int MAX_IMAGE_SIDE = 1024;
+
+// The side of a square image in its own pixels, or 0. An SVG says it on its
+// opening tag, and the image loader has to be told one.
+static int readImageSide(const std::string &path) {
+  if (!omarchyLoadable(path))
+    return 0;
+  if (!path.ends_with(".svg")) {
+    Hyprgraphics::CImage image(path);
+    return image.success() && image.cairoSurface() ? std::min(image.cairoSurface()->size().x, image.cairoSurface()->size().y) : 0;
+  }
+  std::ifstream file(path, std::ios::binary);
+  std::string head(4096, '\0');
+  file.read(head.data(), head.size());
+  const auto TAG = head.find("<svg");
+  const auto WIDTH = TAG == std::string::npos ? TAG : head.find(" width=\"", TAG);
+  return WIDTH == std::string::npos ? 0 : std::atoi(head.c_str() + WIDTH + 8);
+}
+
+static int imageSide(const std::string &path) {
+  const auto [slot, fresh] = g_pOmarchyFloatingGlobalState->frameImageSides.try_emplace(path);
+  if (fresh)
+    slot->second = readImageSide(path);
+  return slot->second;
+}
+
+// The image for a window, or nothing when there is none to draw.
+static std::string frameImage(const bool focused) {
+  const auto &CONFIG = g_pOmarchyFloatingGlobalState->config;
+  const auto SLICE = CONFIG.frameSlice->value();
+  const auto usable = [&](const std::string &path) {
+    const int SIDE = path.empty() ? 0 : imageSide(path);
+    return SLICE > 0 && SIDE > SLICE * 2 && SIDE <= MAX_IMAGE_SIDE;
+  };
+  const std::string IMAGE = CONFIG.frameImage->value(), INACTIVE = CONFIG.frameImageInactive->value();
+  if (!usable(IMAGE))
+    return "";
+  return !focused && usable(INACTIVE) ? INACTIVE : IMAGE;
+}
 
 COmarchyFloatingFrame::COmarchyFloatingFrame(PHLWINDOW window) : IHyprWindowDecoration(window), m_pWindow(window) {}
 
@@ -31,7 +70,7 @@ COmarchyFloatingFrame::~COmarchyFloatingFrame() {
 int COmarchyFloatingFrame::size() {
   const auto &STATE = g_pOmarchyFloatingGlobalState;
   const auto PWINDOW = m_pWindow.lock();
-  if (!PWINDOW || STATE->config.frameImage->value().empty())
+  if (!PWINDOW || frameImage(true).empty())
     return 0;
   const auto &PROPS = PWINDOW->m_ruleApplicator->m_otherProps.props;
   if (PROPS.contains(STATE->noframeRuleIdx) && truthy(PROPS.at(STATE->noframeRuleIdx)->effect))
@@ -105,20 +144,6 @@ static void roundedPath(cairo_t *cr, const double x, const double y, const doubl
   cairo_close_path(cr);
 }
 
-// The side of a square image in its own pixels, or 0. An SVG says it on its
-// opening tag, and the image loader has to be told one.
-static int imageSide(const std::string &path) {
-  if (!path.ends_with(".svg")) {
-    Hyprgraphics::CImage image(path);
-    return image.success() && image.cairoSurface() ? std::min(image.cairoSurface()->size().x, image.cairoSurface()->size().y) : 0;
-  }
-  std::ifstream file(path, std::ios::binary);
-  std::string head(4096, '\0');
-  file.read(head.data(), head.size());
-  const auto WIDTH = head.find(" width=\"", std::min(head.find("<svg"), head.size()));
-  return WIDTH == std::string::npos ? 0 : std::clamp(std::atoi(head.c_str() + WIDTH + 8), 0, 4096);
-}
-
 // Lays the image out around the smallest window that has a straight stretch of
 // every edge, and cuts that into the eight pieces drawn around any window. The corner
 // pieces reach past the curve of the window's own corners, where they show the
@@ -126,15 +151,8 @@ static int imageSide(const std::string &path) {
 static SOmarchyFloatingFrameTextures buildFrame(const std::string &path, const int slice, const int px, const int rounding, const double power) {
   SOmarchyFloatingFrameTextures frame;
 
-  std::error_code error;
-  if (slice < 1 || px < 1 || !std::filesystem::is_regular_file(path, error))
-    return frame;
-  const int imageSize = imageSide(path);
-  if (imageSize <= slice * 2)
-    return frame;
-
-  const int TILE = std::max(1, int(std::round(double(imageSize - slice * 2) * px / slice)));
-  if (TILE > 2048)
+  const int TILE = std::max(1, int(std::round(double(imageSide(path) - slice * 2) * px / slice)));
+  if (px < 1 || TILE > MAX_IMAGE_SIDE)
     return frame;
   const auto ART = omarchyLoadSurface(path, TILE + px * 2, TILE + px * 2, true);
   if (!ART)
@@ -222,11 +240,10 @@ void COmarchyFloatingFrame::renderPass(Render::CRenderContext &ctx, PHLMONITOR m
   if (outer.w < CORNER * 2 || outer.h < CORNER * 2)
     return;
 
-  const auto &CONFIG = g_pOmarchyFloatingGlobalState->config;
-  const auto POWER = PWINDOW->presentation().roundingPower();
-  const auto INACTIVE = CONFIG.frameImageInactive->value();
-  const bool FOCUSED = PWINDOW == Desktop::focusState()->window();
-  const auto &FRAME = frameTextures(FOCUSED || INACTIVE.empty() ? CONFIG.frameImage->value() : INACTIVE, PX, ROUNDING, POWER);
+  const auto IMAGE = frameImage(PWINDOW == Desktop::focusState()->window());
+  if (IMAGE.empty())
+    return;
+  const auto &FRAME = frameTextures(IMAGE, PX, ROUNDING, PWINDOW->presentation().roundingPower());
   if (!FRAME.tile)
     return;
 

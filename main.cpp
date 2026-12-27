@@ -88,6 +88,7 @@ static void onConfigReloaded() {
   g_pOmarchyFloatingGlobalState->buttonsTouched = false;
   g_pOmarchyFloatingGlobalState->images.clear();
   g_pOmarchyFloatingGlobalState->frameTextures.clear();
+  g_pOmarchyFloatingGlobalState->frameImageSides.clear();
   refreshFonts();
 
   for (auto &b : g_pOmarchyFloatingGlobalState->bars) {

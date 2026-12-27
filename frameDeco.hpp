@@ -20,7 +20,7 @@ public:
   virtual void updateWindow(PHLWINDOW);
   virtual void damageEntire();
   virtual eDecorationLayer getDecorationLayer() { return DECORATION_LAYER_UNDER; }
-  virtual uint64_t getDecorationFlags() { return DECORATION_PART_OF_MAIN_WINDOW; }
+  virtual uint64_t getDecorationFlags() { return DECORATION_ALLOWS_MOUSE_INPUT | DECORATION_PART_OF_MAIN_WINDOW; }
   virtual std::string getDisplayName() { return "OmarchyFrame"; }
 
   PHLWINDOW getOwner() { return m_pWindow.lock(); }

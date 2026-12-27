@@ -4,6 +4,10 @@
 #include <cairo/cairo.h>
 #include <hyprland/src/render/Texture.hpp>
 
+// Whether a file is there to load: a regular one, as opening a FIFO would hang
+// the compositor, and not enormous.
+bool omarchyLoadable(const std::string &path);
+
 // An image file at a size in physical pixels, or null when it won't load. The
 // caller owns the surface.
 cairo_surface_t *omarchyLoadSurface(const std::string &path, int width, int height, bool stretch);
