@@ -825,11 +825,11 @@ static SP<Render::ITexture> trafficLightCircleTexture(const float buttonSize, co
   return slot->second;
 }
 
-unsigned int COmarchyFloatingHyprBar::trafficGroupHoverMask(const SButtonLayout &layout, const bool focused, const unsigned int hoverState,
-                                                            const float scale) {
+std::vector<bool> COmarchyFloatingHyprBar::trafficHoveredButtons(const SButtonLayout &layout, const bool focused, const unsigned int hoverState,
+                                                                 const float scale) {
   if (m_hidden || !g_pOmarchyFloatingGlobalState->config.enabled->value() ||
       !omarchyUseTrafficLightStyle(g_pOmarchyFloatingGlobalState->config.trafficLightButtons->value()) || !inputIsValid())
-    return 0;
+    return {};
 
   const auto HEIGHT = g_pOmarchyFloatingGlobalState->config.barHeight->value();
   std::vector<SOmarchyButtonRect> rects;
@@ -844,7 +844,10 @@ unsigned int COmarchyFloatingHyprBar::trafficGroupHoverMask(const SButtonLayout 
   }
 
   const auto coords = cursorRelativeToBar();
-  return omarchyTrafficGroupHoverMask(rects, coords.x, coords.y);
+  auto hovered = omarchyTrafficHoveredButtons(rects, coords.x, coords.y);
+  if (std::none_of(hovered.begin(), hovered.end(), [](const bool v) { return v; }))
+    return {};
+  return hovered;
 }
 
 void COmarchyFloatingHyprBar::renderBarButtons(Render::CRenderContext &ctx, CBox *barBox, const float scale, const float a) {
@@ -871,7 +874,7 @@ void COmarchyFloatingHyprBar::renderBarButtons(Render::CRenderContext &ctx, CBox
     const auto IMAGE = buttonImage(button, FOCUSED, HOVERED, scale);
 
     if (TRAFFICLIGHT && !IMAGE.texture) {
-      const bool groupHovered = omarchyTrafficGroupIsHovered(m_iTrafficGroupHoverMask, LAYOUT.visible[i].right);
+      const bool groupHovered = i < m_trafficButtonHovered.size() && m_trafficButtonHovered[i];
       const auto inactiveColor = configColor(INACTIVECOLOR);
       const bool useInactive = omarchyTrafficLightUseInactiveColor(FOCUSED, groupHovered, inactiveColor.a > 0);
       const CHyprColor faceColor = useInactive ? inactiveColor : button.bgcol;
@@ -961,7 +964,8 @@ void COmarchyFloatingHyprBar::renderBarButtonsText(Render::CRenderContext &ctx, 
       CBox pos = {iconX, iconY, iconTex->m_size.x, iconTex->m_size.y};
       pos.round(); // snap to whole pixels, otherwise the icon is sampled at a half-pixel offset and blurs (hyprwm/hyprland-plugins#711)
 
-      const bool showIcon = TRAFFICLIGHT ? omarchyShouldShowTrafficLightGlyph(ICONONHOVER, omarchyTrafficGroupIsHovered(m_iTrafficGroupHoverMask, LAYOUT.visible[i].right))
+      const bool groupHovered = i < m_trafficButtonHovered.size() && m_trafficButtonHovered[i];
+      const bool showIcon = TRAFFICLIGHT ? omarchyShouldShowTrafficLightGlyph(ICONONHOVER, groupHovered)
                                          : (!ICONONHOVER || (ICONONHOVER && m_iButtonHoverState > 0));
       if (showIcon)
         g_pHyprOpenGL->renderTexture(ctx, iconTex, pos, {.a = a});
@@ -1260,9 +1264,9 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
     }
   }
 
-  const auto trafficGroupMask = trafficGroupHoverMask(buttonLayout(), FOCUSED, m_iButtonHoverState, pMonitor->m_scale);
-  if (trafficGroupMask != m_iTrafficGroupHoverMask) {
-    m_iTrafficGroupHoverMask = trafficGroupMask;
+  auto trafficHovered = trafficHoveredButtons(buttonLayout(), FOCUSED, m_iButtonHoverState, pMonitor->m_scale);
+  if (trafficHovered != m_trafficButtonHovered) {
+    m_trafficButtonHovered = std::move(trafficHovered);
     damageEntire();
   }
 
@@ -1299,7 +1303,7 @@ void COmarchyFloatingHyprBar::onConfigReloaded() {
   m_pTextTex = nullptr;
   m_titleTexByScale.clear();
   m_iconTexByScale.clear();
-  m_iTrafficGroupHoverMask = 0;
+  m_trafficButtonHovered.clear();
 
   g_pDecorationPositioner->repositionDeco(this);
 
@@ -1387,9 +1391,9 @@ void COmarchyFloatingHyprBar::updateRules() {
 
 void COmarchyFloatingHyprBar::damageOnButtonHover() {
   if (m_hidden || !g_pOmarchyFloatingGlobalState->config.enabled->value() || !inputIsValid()) {
-    if (m_iButtonHoverState != 0 || m_iTrafficGroupHoverMask != 0) {
+    if (m_iButtonHoverState != 0 || !m_trafficButtonHovered.empty()) {
       m_iButtonHoverState = 0;
-      m_iTrafficGroupHoverMask = 0;
+      m_trafficButtonHovered.clear();
       damageEntire();
     }
     return;
@@ -1405,11 +1409,11 @@ void COmarchyFloatingHyprBar::damageOnButtonHover() {
   const auto layout = buttonLayout();
   const int HIT = buttonAt(layout, cursorRelativeToBar());
   const unsigned int hoverState = HIT >= 0 && HIT < 32 ? 1u << HIT : 0;
-  const unsigned int groupMask = trafficGroupHoverMask(layout, focused, hoverState, scale);
+  auto trafficHovered = trafficHoveredButtons(layout, focused, hoverState, scale);
 
-  if (hoverState != m_iButtonHoverState || groupMask != m_iTrafficGroupHoverMask) {
+  if (hoverState != m_iButtonHoverState || trafficHovered != m_trafficButtonHovered) {
     m_iButtonHoverState = hoverState;
-    m_iTrafficGroupHoverMask = groupMask;
+    m_trafficButtonHovered = std::move(trafficHovered);
     damageEntire();
   }
 }

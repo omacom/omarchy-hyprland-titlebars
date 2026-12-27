@@ -95,31 +95,48 @@ void testHoverGroupAndInactiveState() {
       {.right = true, .x = 578.0, .y = 9.0, .size = 12.0},
   };
 
+  const std::vector<bool> leftGroup = {true, true, true, false};
+  const std::vector<bool> rightOnly = {false, false, false, true};
+  const std::vector<bool> none4(4, false);
+
   // Hovering first left light lights up the left group only.
-  const auto leftFirst = omarchyTrafficGroupHoverMask(buttons, 15.0, 15.0);
-  EXPECT(omarchyTrafficGroupIsHovered(leftFirst, false));
-  EXPECT(!omarchyTrafficGroupIsHovered(leftFirst, true));
+  EXPECT(omarchyTrafficHoveredButtons(buttons, 15.0, 15.0) == leftGroup);
 
   // Hovering the inter-light padding gap between light 1 and light 2 keeps the left group hovered.
-  const auto leftGap = omarchyTrafficGroupHoverMask(buttons, 26.0, 15.0);
-  EXPECT(omarchyTrafficGroupIsHovered(leftGap, false));
-  EXPECT(!omarchyTrafficGroupIsHovered(leftGap, true));
+  EXPECT(omarchyTrafficHoveredButtons(buttons, 26.0, 15.0) == leftGroup);
 
   // Outside the group vertically or horizontally clears hover.
-  EXPECT(omarchyTrafficGroupHoverMask(buttons, 15.0, 8.9) == 0);
-  EXPECT(omarchyTrafficGroupHoverMask(buttons, 15.0, 21.0) == 0);
-  EXPECT(omarchyTrafficGroupHoverMask(buttons, 9.9, 15.0) == 0);
-  EXPECT(omarchyTrafficGroupHoverMask(buttons, 62.0, 15.0) == 0);
-  EXPECT(omarchyTrafficGroupHoverMask(buttons, 300.0, 15.0) == 0);
+  EXPECT(omarchyTrafficHoveredButtons(buttons, 15.0, 8.9) == none4);
+  EXPECT(omarchyTrafficHoveredButtons(buttons, 15.0, 21.0) == none4);
+  EXPECT(omarchyTrafficHoveredButtons(buttons, 9.9, 15.0) == none4);
+  EXPECT(omarchyTrafficHoveredButtons(buttons, 62.0, 15.0) == none4);
+  EXPECT(omarchyTrafficHoveredButtons(buttons, 300.0, 15.0) == none4);
+  EXPECT(omarchyTrafficHoveredButtons(buttons, std::numeric_limits<double>::quiet_NaN(), 15.0) == none4);
 
   // Hovering right button does not activate left traffic-light group.
-  const auto rightBtn = omarchyTrafficGroupHoverMask(buttons, 584.0, 15.0);
-  EXPECT(!omarchyTrafficGroupIsHovered(rightBtn, false));
-  EXPECT(omarchyTrafficGroupIsHovered(rightBtn, true));
+  EXPECT(omarchyTrafficHoveredButtons(buttons, 584.0, 15.0) == rightOnly);
+
+  // Light A / image / Light B on the same side: hovering A activates only A,
+  // hovering B activates only B, and hovering the image or adjacent gaps activates neither.
+  const std::vector<SOmarchyButtonRect> splitLeft = {
+      {.right = false, .x = 10.0, .y = 9.0, .size = 12.0, .trafficLight = true},
+      {.right = false, .x = 30.0, .y = 9.0, .size = 12.0, .trafficLight = false},
+      {.right = false, .x = 50.0, .y = 9.0, .size = 12.0, .trafficLight = true},
+  };
+  const std::vector<bool> onlyA = {true, false, false};
+  const std::vector<bool> onlyB = {false, false, true};
+  const std::vector<bool> none3(3, false);
+
+  EXPECT(omarchyTrafficHoveredButtons(splitLeft, 15.0, 15.0) == onlyA);
+  EXPECT(omarchyTrafficHoveredButtons(splitLeft, 26.0, 15.0) == none3);
+  EXPECT(omarchyTrafficHoveredButtons(splitLeft, 36.0, 15.0) == none3);
+  EXPECT(omarchyTrafficHoveredButtons(splitLeft, 46.0, 15.0) == none3);
+  EXPECT(omarchyTrafficHoveredButtons(splitLeft, 56.0, 15.0) == onlyB);
 
   // A non-light (e.g. image-only) button between traffic lights splits the hover
-  // runs so hovering the image button or its adjacent gaps does not activate the
-  // lights, while hovering a light or empty padding between adjacent lights does.
+  // runs into independent per-run hover states: adjacent lights activate together
+  // (including their padding gap), while separated lights on the same side do not
+  // activate each other.
   const std::vector<SOmarchyButtonRect> mixed = {
       // Two adjacent left traffic lights: x in [10,22), [30,42)
       {.right = false, .x = 10.0, .y = 9.0, .size = 12.0, .trafficLight = true},
@@ -134,19 +151,25 @@ void testHoverGroupAndInactiveState() {
       {.right = true, .x = 538.0, .y = 9.0, .size = 12.0, .trafficLight = true},
   };
 
-  EXPECT(omarchyTrafficGroupIsHovered(omarchyTrafficGroupHoverMask(mixed, 15.0, 15.0), false));
-  EXPECT(omarchyTrafficGroupIsHovered(omarchyTrafficGroupHoverMask(mixed, 26.0, 15.0), false));
-  EXPECT(omarchyTrafficGroupIsHovered(omarchyTrafficGroupHoverMask(mixed, 36.0, 15.0), false));
-  EXPECT(omarchyTrafficGroupHoverMask(mixed, 46.0, 15.0) == 0);
-  EXPECT(omarchyTrafficGroupHoverMask(mixed, 56.0, 15.0) == 0);
-  EXPECT(omarchyTrafficGroupHoverMask(mixed, 66.0, 15.0) == 0);
-  EXPECT(omarchyTrafficGroupIsHovered(omarchyTrafficGroupHoverMask(mixed, 76.0, 15.0), false));
+  const std::vector<bool> mixedLeftPair  = {true, true, false, false, false, false, false};
+  const std::vector<bool> mixedLeftSolo  = {false, false, false, true, false, false, false};
+  const std::vector<bool> mixedRightOuter = {false, false, false, false, true, false, false};
+  const std::vector<bool> mixedRightInner = {false, false, false, false, false, false, true};
+  const std::vector<bool> none7(7, false);
 
-  EXPECT(omarchyTrafficGroupIsHovered(omarchyTrafficGroupHoverMask(mixed, 584.0, 15.0), true));
-  EXPECT(omarchyTrafficGroupHoverMask(mixed, 574.0, 15.0) == 0);
-  EXPECT(omarchyTrafficGroupHoverMask(mixed, 564.0, 15.0) == 0);
-  EXPECT(omarchyTrafficGroupHoverMask(mixed, 554.0, 15.0) == 0);
-  EXPECT(omarchyTrafficGroupIsHovered(omarchyTrafficGroupHoverMask(mixed, 544.0, 15.0), true));
+  EXPECT(omarchyTrafficHoveredButtons(mixed, 15.0, 15.0) == mixedLeftPair);
+  EXPECT(omarchyTrafficHoveredButtons(mixed, 26.0, 15.0) == mixedLeftPair);
+  EXPECT(omarchyTrafficHoveredButtons(mixed, 36.0, 15.0) == mixedLeftPair);
+  EXPECT(omarchyTrafficHoveredButtons(mixed, 46.0, 15.0) == none7);
+  EXPECT(omarchyTrafficHoveredButtons(mixed, 56.0, 15.0) == none7);
+  EXPECT(omarchyTrafficHoveredButtons(mixed, 66.0, 15.0) == none7);
+  EXPECT(omarchyTrafficHoveredButtons(mixed, 76.0, 15.0) == mixedLeftSolo);
+
+  EXPECT(omarchyTrafficHoveredButtons(mixed, 584.0, 15.0) == mixedRightOuter);
+  EXPECT(omarchyTrafficHoveredButtons(mixed, 574.0, 15.0) == none7);
+  EXPECT(omarchyTrafficHoveredButtons(mixed, 564.0, 15.0) == none7);
+  EXPECT(omarchyTrafficHoveredButtons(mixed, 554.0, 15.0) == none7);
+  EXPECT(omarchyTrafficHoveredButtons(mixed, 544.0, 15.0) == mixedRightInner);
 
   // Unfocused color + hover reveal behavior.
   EXPECT(omarchyTrafficLightUseInactiveColor(false, false, true));

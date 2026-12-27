@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <span>
 #include <string_view>
+#include <vector>
 
 constexpr float   OMARCHY_DEFAULT_INACTIVE_TITLE_OPACITY = 1.0F;
 constexpr bool    OMARCHY_DEFAULT_TRAFFIC_LIGHT_BUTTONS  = false;
@@ -63,13 +64,11 @@ EOmarchyTrafficLightGlyph omarchyResolveTrafficLightGlyph(std::string_view shape
 // transparent margin around the circle to avoid clipping and edge bleed.
 SOmarchyTrafficLightMetrics omarchyTrafficLightMetrics(float buttonSize, float scale);
 
-// 2-bit hover mask (bit 0 = left group, bit 1 = right group) for contiguous
-// runs of traffic-light buttons on each side so moving across inter-light gaps
-// does not flicker glyphs, while non-traffic-light buttons split runs and do
-// not activate the lights.
-unsigned int omarchyTrafficGroupHoverMask(std::span<const SOmarchyButtonRect> buttons, double cursorX, double cursorY);
-
-bool omarchyTrafficGroupIsHovered(unsigned int mask, bool right);
+// Per-button hover state for contiguous runs of traffic-light buttons on each
+// side. Moving across inter-light gaps keeps the run hovered without flickering
+// glyphs, while non-traffic-light buttons split runs into independent hover
+// regions and are never marked hovered themselves.
+std::vector<bool> omarchyTrafficHoveredButtons(std::span<const SOmarchyButtonRect> buttons, double cursorX, double cursorY);
 
 // Whether an unfocused traffic light should draw in inactive_button_color.
 // Hovering the group restores active colors, matching macOS behavior.

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <numbers>
 #include <vector>
 
@@ -60,65 +61,65 @@ SOmarchyTrafficLightMetrics omarchyTrafficLightMetrics(const float buttonSize, c
   };
 }
 
-unsigned int omarchyTrafficGroupHoverMask(const std::span<const SOmarchyButtonRect> buttons, const double cursorX, const double cursorY) {
+std::vector<bool> omarchyTrafficHoveredButtons(const std::span<const SOmarchyButtonRect> buttons, const double cursorX, const double cursorY) {
+  std::vector<bool> hovered(buttons.size(), false);
   if (!std::isfinite(cursorX) || !std::isfinite(cursorY))
-    return 0;
+    return hovered;
 
-  std::vector<const SOmarchyButtonRect *> sides[2];
-  for (const auto &button : buttons) {
+  struct SIndexedButton {
+    std::size_t               index = 0;
+    const SOmarchyButtonRect *rect  = nullptr;
+  };
+
+  std::vector<SIndexedButton> sides[2];
+  for (std::size_t i = 0; i < buttons.size(); ++i) {
+    const auto &button = buttons[i];
     if (!std::isfinite(button.x) || !std::isfinite(button.y) || !std::isfinite(button.size) || button.size <= 0.0)
       continue;
-    sides[button.right ? 1 : 0].push_back(&button);
+    sides[button.right ? 1 : 0].push_back({.index = i, .rect = &button});
   }
 
-  unsigned int mask = 0;
-  for (unsigned int i = 0; i < 2; ++i) {
-    auto &side = sides[i];
-    std::sort(side.begin(), side.end(), [](const SOmarchyButtonRect *a, const SOmarchyButtonRect *b) { return a->x < b->x; });
+  for (auto &side : sides) {
+    std::sort(side.begin(), side.end(), [](const SIndexedButton &a, const SIndexedButton &b) { return a.rect->x < b.rect->x; });
 
-    bool   hovered = false;
-    bool   inRun   = false;
-    double minX    = 0.0;
-    double minY    = 0.0;
-    double maxX    = 0.0;
-    double maxY    = 0.0;
+    std::vector<std::size_t> runIndices;
+    double                   minX = 0.0;
+    double                   minY = 0.0;
+    double                   maxX = 0.0;
+    double                   maxY = 0.0;
 
     const auto flushRun = [&]() {
-      if (inRun && cursorX >= minX && cursorX < maxX && cursorY >= minY && cursorY < maxY)
-        hovered = true;
-      inRun = false;
+      if (!runIndices.empty() && cursorX >= minX && cursorX < maxX && cursorY >= minY && cursorY < maxY) {
+        for (const std::size_t idx : runIndices)
+          hovered[idx] = true;
+      }
+      runIndices.clear();
     };
 
-    for (const auto *button : side) {
-      if (!button->trafficLight) {
+    for (const auto &entry : side) {
+      if (!entry.rect->trafficLight) {
         flushRun();
-        if (hovered)
-          break;
         continue;
       }
 
-      if (!inRun) {
-        inRun = true;
-        minX  = button->x;
-        minY  = button->y;
-        maxX  = button->x + button->size;
-        maxY  = button->y + button->size;
+      if (runIndices.empty()) {
+        minX = entry.rect->x;
+        minY = entry.rect->y;
+        maxX = entry.rect->x + entry.rect->size;
+        maxY = entry.rect->y + entry.rect->size;
       } else {
-        minX = std::min(minX, button->x);
-        minY = std::min(minY, button->y);
-        maxX = std::max(maxX, button->x + button->size);
-        maxY = std::max(maxY, button->y + button->size);
+        minX = std::min(minX, entry.rect->x);
+        minY = std::min(minY, entry.rect->y);
+        maxX = std::max(maxX, entry.rect->x + entry.rect->size);
+        maxY = std::max(maxY, entry.rect->y + entry.rect->size);
       }
+      runIndices.push_back(entry.index);
     }
     flushRun();
-
-    if (hovered)
-      mask |= 1u << i;
   }
-  return mask;
-}
 
-bool omarchyTrafficGroupIsHovered(const unsigned int mask, const bool right) { return (mask & (1u << (right ? 1 : 0))) != 0; }
+  return hovered;
+}
 
 bool omarchyTrafficLightUseInactiveColor(const bool focused, const bool groupHovered, const bool hasInactiveColor) {
   return !focused && !groupHovered && hasInactiveColor;
