@@ -8,7 +8,7 @@ project(omarchy-hyprland-titlebars
 
 set(CMAKE_CXX_STANDARD 23)
 
-set(SRC main.cpp barDeco.cpp BarPassElement.cpp appName.cpp decorationMode.cpp)
+set(SRC main.cpp barDeco.cpp BarPassElement.cpp appName.cpp decorationMode.cpp trafficLight.cpp)
 
 # Built as titlebars.so (no lib prefix). Omarchy loads it from the fixed path
 # /usr/lib/omarchy-hyprland-titlebars/titlebars.so. The Hyprland-facing plugin
@@ -20,6 +20,7 @@ set_target_properties(titlebars PROPERTIES PREFIX "")
 target_compile_options(titlebars PRIVATE -fno-gnu-unique)
 
 find_package(PkgConfig REQUIRED)
+pkg_check_modules(cairo REQUIRED IMPORTED_TARGET cairo)
 pkg_check_modules(deps REQUIRED IMPORTED_TARGET
   fontconfig
   hyprland
@@ -35,3 +36,11 @@ pkg_check_modules(deps REQUIRED IMPORTED_TARGET
 target_link_libraries(titlebars PRIVATE rt PkgConfig::deps)
 
 install(TARGETS titlebars LIBRARY DESTINATION lib/omarchy-hyprland-titlebars)
+
+include(CTest)
+if(BUILD_TESTING)
+  add_executable(traffic_light_test tests/traffic_light_test.cpp trafficLight.cpp)
+  target_include_directories(traffic_light_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(traffic_light_test PRIVATE PkgConfig::cairo)
+  add_test(NAME traffic_light_test COMMAND traffic_light_test)
+endif()

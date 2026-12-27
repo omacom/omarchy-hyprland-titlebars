@@ -25,6 +25,7 @@ These are in addition to the upstream `plugin.hyprbars` titlebar settings.
 | `enabled` | false | Upstream defaults to true. Off here, so a plugin left loaded after the config stops configuring it draws nothing. |
 | `bar_app_icon` | false | Shows the app's icon in the titlebar, with the title or on its own when `bar_title_enabled` is false. Unclaimed `org.omarchy.*` windows fall back to the `omarchy` icon; windows without an icon stay blank. |
 | `bar_color_inactive` | transparent | Inactive titlebar color; transparent falls back to `bar_color`. |
+| `inactive_title_opacity` | `1.0` | Opacity multiplier (`0.0` to `1.0`) for the title and app icon on unfocused windows. |
 | `workspace_tag` | empty | When set, titlebars apply only to floating windows with this tag. Removing the tag or tiling the window immediately releases titlebar space. |
 
 ## Following a window's own decorations
@@ -70,6 +71,45 @@ hl.plugin.hyprbars.add_button({
 ```
 
 The shapes share one frame, half the button's size, and one stroke, a twentieth of it, laid out in whole physical pixels at every monitor scale. `tile` is the `maximize` square split into a master pane and a stack of two. `icon` stays required: it is what a shape this build doesn't know falls back to, and what an older build shows.
+
+## Traffic-light buttons
+
+Setting `button_rounding = -1` switches non-imaged buttons from rounded rectangles to smooth Cairo-rendered circles drawn at the monitor's physical pixel scale, avoiding snapped rounded-rect artifacts at 1x and fractional scales such as 1.5x. Existing square and rounded-rect configs (`button_rounding >= 0`) are unaffected.
+
+In traffic-light mode:
+
+- Button `icon` (or `shape`) names `close`, `minimize`, `zoom`, and `fullscreen` draw crisp Cairo vector glyphs (`×`, `−`, `+`, and opposing fullscreen triangles). Any other `icon` string falls back to text rendering.
+- With `icon_on_hover = true`, hovering any light in a side's group (including the padding gap between adjacent lights) reveals glyphs on all lights in that group.
+- Setting `inactive_button_color` renders unfocused lights in that muted color; hovering the group restores their active colors along with their glyphs.
+- Optional rims follow `button_border_size` and `button_border_color`, and unfocused titles can be dimmed with `inactive_title_opacity`.
+
+```lua
+hl.config({
+  plugin = {
+    hyprbars = {
+      enabled = true,
+      bar_buttons_alignment = "left",
+      button_rounding = -1,
+      icon_on_hover = true,
+      inactive_button_color = "rgb(555555)",
+      inactive_title_opacity = 0.5,
+    },
+  },
+})
+
+hl.plugin.hyprbars.add_button({
+  bg_color = "rgb(ff5f57)", fg_color = "rgb(4d0000)", size = 12, icon = "close",
+  action = [[hyprctl dispatch 'hl.dsp.window.close({ window = "address:%WINDOW%" })']],
+})
+hl.plugin.hyprbars.add_button({
+  bg_color = "rgb(febc2e)", fg_color = "rgb(995700)", size = 12, icon = "minimize",
+  action = [[hyprctl dispatch 'hl.dsp.window.movetoworkspacesilent({ workspace = "special:minimized", window = "address:%WINDOW%" })']],
+})
+hl.plugin.hyprbars.add_button({
+  bg_color = "rgb(28c840)", fg_color = "rgb(006500)", size = 12, icon = "fullscreen",
+  action = [[hyprctl dispatch 'hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle", window = "address:%WINDOW%" })']],
+})
+```
 
 ## Images
 
@@ -129,6 +169,7 @@ With the Hyprland headers from the `hyprland` package installed:
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
+ctest --test-dir build --output-on-failure
 ```
 
 To release, make a GitHub release tagged `vX.Y.Z` with notes on what changed. omarchy-pkgs watches this repository's releases and turns each new one into a package update within the hour, built from the tag's source tarball.

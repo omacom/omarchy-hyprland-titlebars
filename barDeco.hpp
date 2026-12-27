@@ -138,6 +138,7 @@ private:
 
   SButtonLayout buttonLayout();
   int buttonAt(const SButtonLayout &layout, const Vector2D &coords);
+  unsigned int trafficGroupHoverMask(const SButtonLayout &layout);
   bool doButtonPress(const Vector2D &coords);
 
   CBox assignedBoxGlobal();
@@ -160,6 +161,8 @@ private:
 
   // store hover state for buttons as a bitfield
   unsigned int m_iButtonHoverState = 0;
+  // 2-bit hover mask for traffic-light groups (bit 0 = left, bit 1 = right)
+  unsigned int m_iTrafficGroupHoverMask = 0;
 
   // for dynamic updates
   int m_iLastHeight = 0;
