@@ -18,10 +18,16 @@
 
 #include <hyprutils/string/VarList.hpp>
 
+#include <fontconfig/fontconfig.h>
+#include <pango/pangocairo.h>
+
 #include <algorithm>
+#include <format>
+#include <utility>
 
 #include "appName.hpp"
 #include "barDeco.hpp"
+#include "frameDeco.hpp"
 #include "globals.hpp"
 #include <hyprland/src/pointer/cursor/CursorShapeOverrideController.hpp>
 
@@ -46,6 +52,11 @@ static void onNewWindow(PHLWINDOW window) {
   g_pOmarchyFloatingGlobalState->bars.emplace_back(bar);
   bar->m_self = bar;
   HyprlandAPI::addWindowDecoration(OMARCHY_FLOATING_PHANDLE, window, std::move(bar));
+
+  auto frame = makeShared<COmarchyFloatingFrame>(window);
+  g_pOmarchyFloatingGlobalState->frames.emplace_back(frame);
+  frame->m_self = frame;
+  HyprlandAPI::addWindowDecoration(OMARCHY_FLOATING_PHANDLE, window, std::move(frame));
 }
 
 static void onPreConfigReload() {
@@ -58,6 +69,15 @@ static void onPreConfigReload() {
   omarchyAppCacheInvalidate();
 }
 
+// Fontconfig and Pango read the fonts there are once, so one installed since
+// Hyprland started, by the theme that just set bar_text_font, needs a fresh look.
+static void refreshFonts() {
+  if (FcConfigUptoDate(nullptr))
+    return;
+  FcInitReinitialize();
+  pango_cairo_font_map_set_default(nullptr);
+}
+
 static void onConfigReloaded() {
   if (!g_pOmarchyFloatingGlobalState)
     return;
@@ -66,16 +86,29 @@ static void onConfigReloaded() {
     g_pOmarchyFloatingGlobalState->buttons = std::move(g_pOmarchyFloatingGlobalState->prevButtons);
   g_pOmarchyFloatingGlobalState->prevButtons.clear();
   g_pOmarchyFloatingGlobalState->buttonsTouched = false;
+  g_pOmarchyFloatingGlobalState->images.clear();
+  g_pOmarchyFloatingGlobalState->frameTextures.clear();
+  g_pOmarchyFloatingGlobalState->frameImages.clear();
+  refreshFonts();
 
   for (auto &b : g_pOmarchyFloatingGlobalState->bars) {
     if (const auto bar = b.lock())
       bar->onConfigReloaded();
+  }
+  for (auto &f : g_pOmarchyFloatingGlobalState->frames) {
+    if (const auto frame = f.lock())
+      frame->refresh();
   }
 }
 
 static void onUpdateWindowRules(PHLWINDOW window) {
   if (!g_pOmarchyFloatingGlobalState)
     return;
+
+  for (auto &f : g_pOmarchyFloatingGlobalState->frames) {
+    if (const auto frame = f.lock(); frame && frame->getOwner() == window)
+      frame->refresh();
+  }
 
   for (auto &b : g_pOmarchyFloatingGlobalState->bars) {
     const auto bar = b.lock();
@@ -95,7 +128,7 @@ int newOmarchyFloatingLuaButton(lua_State *L) {
   g_pOmarchyFloatingGlobalState->buttonsTouched = true;
 
   if (!lua_istable(L, 1))
-    return Config::Lua::Bindings::Internal::configError(L, "add_button: expected a table { bg_color, fg_color, size, icon, shape, action }");
+    return Config::Lua::Bindings::Internal::configError(L, "add_button: expected a table { bg_color, fg_color, size, icon, shape, action, image, image_inactive, image_hover, align }");
 
   SOmarchyFloatingHyprButton button;
 
@@ -173,6 +206,22 @@ int newOmarchyFloatingLuaButton(lua_State *L) {
     button.cmd = lua_tostring(L, -1);
   }
 
+  for (const auto &[field, value] : {std::pair{"image", &button.image}, {"image_inactive", &button.imageInactive}, {"image_hover", &button.imageHover}, {"align", &button.align}}) {
+    Hyprutils::Utils::CScopeGuard x([L] { lua_pop(L, 1); });
+
+    lua_getfield(L, 1, field);
+
+    if (lua_isnil(L, -1))
+      continue;
+    if (lua_type(L, -1) != LUA_TSTRING)
+      return Config::Lua::Bindings::Internal::configError(L, std::format("add_button: {} must be a string", field));
+
+    *value = lua_tostring(L, -1);
+  }
+
+  if (!button.align.empty() && button.align != "left" && button.align != "right")
+    return Config::Lua::Bindings::Internal::configError(L, "add_button: align must be \"left\" or \"right\"");
+
   g_pOmarchyFloatingGlobalState->buttons.push_back(std::move(button));
 
   return 0;
@@ -200,6 +249,16 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
 
   state->config.barColor = makeShared<Config::Values::CColorValue>("plugin:hyprbars:bar_color", "Change the bar color", 0x88333333);
   state->config.textColor = makeShared<Config::Values::CColorValue>("plugin:hyprbars:col.text", "Change the text color", 0xffffffff);
+  state->config.inactiveTextColor =
+      makeShared<Config::Values::CColorValue>("plugin:hyprbars:col.text_inactive", "Inactive title color; transparent means use col.text", 0x00000000);
+  state->config.barImage =
+      makeShared<Config::Values::CStringValue>("plugin:hyprbars:bar_image", "SVG or PNG stretched across the bar, over its color", "");
+  state->config.barImageInactive =
+      makeShared<Config::Values::CStringValue>("plugin:hyprbars:bar_image_inactive", "Inactive bar's image; empty means use bar_image", "");
+  state->config.barTextPlate =
+      makeShared<Config::Values::CColorValue>("plugin:hyprbars:bar_text_plate", "Color behind the title; transparent means none", 0x00000000);
+  state->config.barTextPlatePadding =
+      makeShared<Config::Values::CIntValue>("plugin:hyprbars:bar_text_plate_padding", "How far the title's plate reaches past it on each side", 0);
   state->config.inactiveBarColor =
       makeShared<Config::Values::CColorValue>("plugin:hyprbars:bar_color_inactive", "Inactive title bar color; transparent means use bar_color", 0x00000000);
   state->config.inactiveButtonColor = makeShared<Config::Values::CColorValue>(
@@ -244,9 +303,33 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
   state->config.workspaceTag =
       makeShared<Config::Values::CStringValue>("plugin:hyprbars:workspace_tag", "Restrict bars to windows with this tag", "");
 
+  // An edit to these reaches the windows there are without a reload.
+  constexpr auto WINDOWS = Config::Supplementary::REFRESH_WINDOW_STATES;
+  const auto frameText = [](const char *name, const char *description) {
+    return makeShared<Config::Values::CStringValue>(name, description, "", Config::Values::SStringValueOptions{.refresh = WINDOWS});
+  };
+  const auto frameNumber = [](const char *name, const char *description) {
+    return makeShared<Config::Values::CIntValue>(name, description, 12, Config::Values::SIntValueOptions{.refresh = WINDOWS});
+  };
+  state->config.frameImage = frameText("plugin:hyprbars:frame_image", "Square SVG or PNG cut in nine to frame every window; empty means no frame");
+  state->config.frameImageInactive = frameText("plugin:hyprbars:frame_image_inactive", "Inactive window's frame; empty means use frame_image");
+  state->config.frameSize = frameNumber("plugin:hyprbars:frame_size", "Width of the frame");
+  state->config.frameSlice = frameNumber("plugin:hyprbars:frame_slice", "Side of the frame image's corners, in its own pixels");
+  state->config.frameRepeat = frameNumber("plugin:hyprbars:frame_repeat", "Length of the frame image between its corners, in its own pixels");
+
   const SP<Config::Values::IValue> configValues[] = {
+      state->config.frameImage,
+      state->config.frameImageInactive,
+      state->config.frameSize,
+      state->config.frameSlice,
+      state->config.frameRepeat,
       state->config.barColor,
       state->config.textColor,
+      state->config.inactiveTextColor,
+      state->config.barImage,
+      state->config.barImageInactive,
+      state->config.barTextPlate,
+      state->config.barTextPlatePadding,
       state->config.inactiveBarColor,
       state->config.inactiveButtonColor,
       state->config.barHeight,
@@ -283,6 +366,7 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
 
   g_pOmarchyFloatingGlobalState = std::move(state);
   g_pOmarchyFloatingGlobalState->nobarRuleIdx = Desktop::Rule::windowEffects()->registerEffect("hyprbars:no_bar");
+  g_pOmarchyFloatingGlobalState->noframeRuleIdx = Desktop::Rule::windowEffects()->registerEffect("hyprbars:no_frame");
   g_pOmarchyFloatingGlobalState->barColorRuleIdx = Desktop::Rule::windowEffects()->registerEffect("hyprbars:bar_color");
   g_pOmarchyFloatingGlobalState->titleColorRuleIdx = Desktop::Rule::windowEffects()->registerEffect("hyprbars:title_color");
 
@@ -319,15 +403,24 @@ static void exitOmarchyFloating() {
       HyprlandAPI::removeWindowDecoration(OMARCHY_FLOATING_PHANDLE, bar.get());
   }
 
+  const auto existingFrames = g_pOmarchyFloatingGlobalState->frames;
+  for (auto &f : existingFrames) {
+    if (const auto frame = f.lock())
+      HyprlandAPI::removeWindowDecoration(OMARCHY_FLOATING_PHANDLE, frame.get());
+  }
+
   for (auto &m : State::monitorState()->monitors())
     m->m_scheduledRecalc = true;
 
-  if (g_pHyprRenderer)
+  if (g_pHyprRenderer) {
     g_pHyprRenderer->context().m_pass.removeAllOfType("COmarchyFloatingBarPassElement");
+    g_pHyprRenderer->context().m_pass.removeAllOfType("COmarchyFloatingFramePassElement");
+  }
 
   Desktop::Rule::windowEffects()->unregisterEffect(g_pOmarchyFloatingGlobalState->barColorRuleIdx);
   Desktop::Rule::windowEffects()->unregisterEffect(g_pOmarchyFloatingGlobalState->titleColorRuleIdx);
   Desktop::Rule::windowEffects()->unregisterEffect(g_pOmarchyFloatingGlobalState->nobarRuleIdx);
+  Desktop::Rule::windowEffects()->unregisterEffect(g_pOmarchyFloatingGlobalState->noframeRuleIdx);
   g_pOmarchyFloatingGlobalState.reset();
 }
 

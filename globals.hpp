@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <map>
 
 #include <hyprland/src/plugins/PluginAPI.hpp>
@@ -23,18 +24,42 @@ struct SOmarchyFloatingHyprButton {
   std::string icon = "";
   // Names an icon the plugin draws itself, in place of the icon text.
   std::string shape = "";
+  // Image files that stand in for the whole button, face and icon. The
+  // inactive and hover ones fall back to the first.
+  std::string image = "";
+  std::string imageInactive = "";
+  std::string imageHover = "";
+  // "left" or "right", or empty to follow bar_buttons_alignment.
+  std::string align = "";
   // Icon textures keyed by monitor scale x100: a window can be drawn on
   // monitors of different scales in the same frame.
   std::map<int, SP<Render::ITexture>> iconTex;
 };
 
 class COmarchyFloatingHyprBar;
+class COmarchyFloatingFrame;
+
+struct SOmarchyFloatingFrameTextures {
+  // How long an edge runs before it repeats, in physical pixels. 0 when the
+  // image won't load.
+  int tile = 0;
+  size_t bytes = 0;
+  // Top left, top right, bottom left, bottom right; top, bottom, left, right.
+  std::array<SP<Render::ITexture>, 4> corners, edges;
+};
 
 struct SOmarchyFloatingGlobalState {
   std::vector<SOmarchyFloatingHyprButton> buttons;
   std::vector<SOmarchyFloatingHyprButton> prevButtons;
   bool buttonsTouched = false;
+  // Images named in the config, by size and path, until the next reload.
+  std::map<std::string, SP<Render::ITexture>> images;
+  std::map<std::string, SOmarchyFloatingFrameTextures> frameTextures;
+  // Whether each frame image loads.
+  std::map<std::string, bool> frameImages;
   std::vector<WP<COmarchyFloatingHyprBar>> bars;
+  std::vector<WP<COmarchyFloatingFrame>> frames;
+  uint32_t noframeRuleIdx = 0;
   uint32_t nobarRuleIdx = 0;
   uint32_t barColorRuleIdx = 0;
   uint32_t titleColorRuleIdx = 0;
@@ -43,17 +68,19 @@ struct SOmarchyFloatingGlobalState {
   COmarchyFloatingHyprBar *topEdgeCursorOwner = nullptr;
 
   struct {
-    SP<Config::Values::CColorValue> barColor, textColor, inactiveBarColor, inactiveButtonColor, buttonBorderColor;
+    SP<Config::Values::CColorValue> barColor, textColor, inactiveTextColor, barTextPlate, inactiveBarColor, inactiveButtonColor, buttonBorderColor;
     SP<Config::Values::CIntValue> barHeight;
     SP<Config::Values::CFloatValue> glassOpacity;
     SP<Config::Values::CIntValue> barTextSize;
     SP<Config::Values::CFontWeightValue> barTextWeight;
     SP<Config::Values::CIntValue> barPadding;
+    SP<Config::Values::CIntValue> barTextPlatePadding;
     SP<Config::Values::CIntValue> barButtonPadding;
     SP<Config::Values::CIntValue> buttonRounding;
     SP<Config::Values::CIntValue> buttonBorderSize;
     SP<Config::Values::CBoolValue> barBlur, barTitleEnabled, barAppIcon, barPartOfWindow, barPrecedenceOverBorder, enabled, iconOnHover;
-    SP<Config::Values::CStringValue> barTextFont, barTextAlign, barButtonsAlignment, onDoubleClick, workspaceTag, glassTag;
+    SP<Config::Values::CStringValue> barTextFont, barTextAlign, barButtonsAlignment, onDoubleClick, workspaceTag, glassTag, barImage, barImageInactive, frameImage, frameImageInactive;
+    SP<Config::Values::CIntValue> frameSize, frameSlice, frameRepeat;
   } config;
 
   // Declared last so listeners disconnect before state tears down.
