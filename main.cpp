@@ -273,7 +273,9 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
   state->config.barButtonPadding =
       makeShared<Config::Values::CIntValue>("plugin:hyprbars:bar_button_padding", "Padding of the bar buttons", 5);
   state->config.buttonRounding = makeShared<Config::Values::CIntValue>(
-      "plugin:hyprbars:button_rounding", "Button corner radius. -1 enables smooth circular traffic-light buttons", OMARCHY_TRAFFIC_LIGHT_ROUNDING);
+      "plugin:hyprbars:button_rounding", "Set the rounding of buttons. -1 means full rounding (circle)", OMARCHY_DEFAULT_BUTTON_ROUNDING);
+  state->config.trafficLightButtons = makeShared<Config::Values::CBoolValue>(
+      "plugin:hyprbars:traffic_light_buttons", "Whether to draw non-imaged buttons as smooth Cairo traffic-light circles", OMARCHY_DEFAULT_TRAFFIC_LIGHT_BUTTONS);
   state->config.buttonBorderSize =
       makeShared<Config::Values::CIntValue>("plugin:hyprbars:button_border_size", "Width of the button border", 0);
   state->config.buttonBorderColor =
@@ -313,6 +315,7 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
       state->config.barPadding,
       state->config.barButtonPadding,
       state->config.buttonRounding,
+      state->config.trafficLightButtons,
       state->config.buttonBorderSize,
       state->config.buttonBorderColor,
       state->config.inactiveTitleOpacity,

@@ -806,16 +806,19 @@ static SP<Render::ITexture> trafficLightCircleTexture(const float buttonSize, co
   return slot->second;
 }
 
-unsigned int COmarchyFloatingHyprBar::trafficGroupHoverMask(const SButtonLayout &layout) {
+unsigned int COmarchyFloatingHyprBar::trafficGroupHoverMask(const SButtonLayout &layout, const bool focused, const unsigned int hoverState,
+                                                            const float scale) {
   if (m_hidden || !g_pOmarchyFloatingGlobalState->config.enabled->value() ||
-      !omarchyUseTrafficLightStyle(g_pOmarchyFloatingGlobalState->config.buttonRounding->value()) || !inputIsValid())
+      !omarchyUseTrafficLightStyle(g_pOmarchyFloatingGlobalState->config.trafficLightButtons->value()) || !inputIsValid())
     return 0;
 
   const auto HEIGHT = g_pOmarchyFloatingGlobalState->config.barHeight->value();
   std::vector<SOmarchyButtonRect> rects;
   rects.reserve(layout.visible.size());
   for (size_t i = 0; i < layout.visible.size(); ++i) {
-    if (!g_pOmarchyFloatingGlobalState->buttons[i].image.empty())
+    const auto &button = g_pOmarchyFloatingGlobalState->buttons[i];
+    const bool hovered = i < 32 && (hoverState & (1u << i));
+    if (buttonImage(button, focused, hovered, scale).texture)
       continue;
     const auto &spot = layout.visible[i];
     const auto pos = Vector2D{spot.x(layout.barWidth, 1.0f), (HEIGHT - spot.size) / 2.0}.floor();
@@ -831,7 +834,7 @@ void COmarchyFloatingHyprBar::renderBarButtons(Render::CRenderContext &ctx, CBox
   const auto BUTTONROUNDING = g_pOmarchyFloatingGlobalState->config.buttonRounding->value();
   const auto BUTTONBORDERSIZE = g_pOmarchyFloatingGlobalState->config.buttonBorderSize->value();
   const auto BUTTONBORDERCOLOR = g_pOmarchyFloatingGlobalState->config.buttonBorderColor->value();
-  const bool TRAFFICLIGHT = omarchyUseTrafficLightStyle(BUTTONROUNDING);
+  const bool TRAFFICLIGHT = omarchyUseTrafficLightStyle(g_pOmarchyFloatingGlobalState->config.trafficLightButtons->value());
 
   const auto LAYOUT = buttonLayout();
   const bool FOCUSED = m_pWindow.lock() == Desktop::focusState()->window();
@@ -900,7 +903,7 @@ void COmarchyFloatingHyprBar::renderBarButtons(Render::CRenderContext &ctx, CBox
 
 void COmarchyFloatingHyprBar::renderBarButtonsText(Render::CRenderContext &ctx, CBox *barBox, const float scale, const float a) {
   const auto ICONONHOVER = g_pOmarchyFloatingGlobalState->config.iconOnHover->value();
-  const bool TRAFFICLIGHT = omarchyUseTrafficLightStyle(g_pOmarchyFloatingGlobalState->config.buttonRounding->value());
+  const bool TRAFFICLIGHT = omarchyUseTrafficLightStyle(g_pOmarchyFloatingGlobalState->config.trafficLightButtons->value());
 
   const auto LAYOUT = buttonLayout();
   const bool FOCUSED = m_pWindow.lock() == Desktop::focusState()->window();
@@ -1239,7 +1242,7 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
     }
   }
 
-  const auto trafficGroupMask = trafficGroupHoverMask(buttonLayout());
+  const auto trafficGroupMask = trafficGroupHoverMask(buttonLayout(), FOCUSED, m_iButtonHoverState, pMonitor->m_scale);
   if (trafficGroupMask != m_iTrafficGroupHoverMask) {
     m_iTrafficGroupHoverMask = trafficGroupMask;
     damageEntire();
@@ -1374,10 +1377,17 @@ void COmarchyFloatingHyprBar::damageOnButtonHover() {
     return;
   }
 
+  const auto PWINDOW = m_pWindow.lock();
+  const bool focused = PWINDOW && PWINDOW == Desktop::focusState()->window();
+  auto monitor = State::monitorState()->query().vec(g_pInputManager->getMouseCoordsInternal()).run();
+  if (!monitor && PWINDOW)
+    monitor = PWINDOW->m_monitor.lock();
+  const float scale = monitor ? monitor->m_scale : 1.0f;
+
   const auto layout = buttonLayout();
   const int HIT = buttonAt(layout, cursorRelativeToBar());
   const unsigned int hoverState = HIT >= 0 && HIT < 32 ? 1u << HIT : 0;
-  const unsigned int groupMask = trafficGroupHoverMask(layout);
+  const unsigned int groupMask = trafficGroupHoverMask(layout, focused, hoverState, scale);
 
   if (hoverState != m_iButtonHoverState || groupMask != m_iTrafficGroupHoverMask) {
     m_iButtonHoverState = hoverState;

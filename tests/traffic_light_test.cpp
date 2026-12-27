@@ -40,12 +40,11 @@ Pixel readPixel(cairo_surface_t *surface, const int x, const int y) {
 }
 
 void testConfigAndOpacity() {
-  EXPECT(omarchyUseTrafficLightStyle(OMARCHY_TRAFFIC_LIGHT_ROUNDING));
-  EXPECT(omarchyUseTrafficLightStyle(-1));
-  EXPECT(omarchyUseTrafficLightStyle(-5));
-  EXPECT(!omarchyUseTrafficLightStyle(0));
-  EXPECT(!omarchyUseTrafficLightStyle(4));
-  EXPECT(!omarchyUseTrafficLightStyle(12));
+  EXPECT(!OMARCHY_DEFAULT_TRAFFIC_LIGHT_BUTTONS);
+  EXPECT(OMARCHY_DEFAULT_BUTTON_ROUNDING == -1);
+  EXPECT(!omarchyUseTrafficLightStyle(OMARCHY_DEFAULT_TRAFFIC_LIGHT_BUTTONS));
+  EXPECT(!omarchyUseTrafficLightStyle(false));
+  EXPECT(omarchyUseTrafficLightStyle(true));
 
   EXPECT(OMARCHY_DEFAULT_INACTIVE_TITLE_OPACITY == 1.0F);
   EXPECT(omarchyTitleOpacity(true, 1.0F) == 1.0F);
@@ -238,6 +237,36 @@ void testMetricsAndCirclePixels() {
     EXPECT(center.a == 255 && center.r == 0xFF && center.b == 0x57);
     EXPECT(ring.a == 255 && ring.r == 0 && ring.b == 255);
     cairo_surface_destroy(opaqueRim);
+  }
+
+  // Opaque rim with transparent fill keeps center completely transparent.
+  const SOmarchyRGBA clearFill{0.0, 0.0, 0.0, 0.0};
+  cairo_surface_t *hollowRim = omarchyDrawTrafficLightCircle(12.0F, 1.5F, clearFill, 2.0F, blueBorder);
+  EXPECT(hollowRim != nullptr);
+  if (hollowRim) {
+    const int w = cairo_image_surface_get_width(hollowRim);
+    const Pixel center = readPixel(hollowRim, w / 2, w / 2);
+    const Pixel ring = readPixel(hollowRim, 2, w / 2);
+    const Pixel margin = readPixel(hollowRim, 0, w / 2);
+    EXPECT(center.a == 0 && center.r == 0 && center.g == 0 && center.b == 0);
+    EXPECT(ring.a == 255 && ring.r == 0 && ring.g == 0 && ring.b == 255);
+    EXPECT(margin.a == 0);
+    cairo_surface_destroy(hollowRim);
+  }
+
+  // Opaque rim with translucent fill preserves center alpha instead of turning opaque.
+  const SOmarchyRGBA halfRed{1.0, 0.0, 0.0, 0.5};
+  cairo_surface_t *translucentRim = omarchyDrawTrafficLightCircle(12.0F, 1.5F, halfRed, 2.0F, blueBorder);
+  EXPECT(translucentRim != nullptr);
+  if (translucentRim) {
+    const int w = cairo_image_surface_get_width(translucentRim);
+    const Pixel center = readPixel(translucentRim, w / 2, w / 2);
+    const Pixel ring = readPixel(translucentRim, 2, w / 2);
+    EXPECT(std::abs(int(center.a) - 128) <= 2);
+    EXPECT(std::abs(int(center.r) - 128) <= 2);
+    EXPECT(center.g == 0 && center.b == 0);
+    EXPECT(ring.a == 255 && ring.r == 0 && ring.g == 0 && ring.b == 255);
+    cairo_surface_destroy(translucentRim);
   }
 }
 

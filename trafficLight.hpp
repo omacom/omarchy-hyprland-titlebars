@@ -7,7 +7,8 @@
 #include <string_view>
 
 constexpr float   OMARCHY_DEFAULT_INACTIVE_TITLE_OPACITY = 1.0F;
-constexpr int64_t OMARCHY_TRAFFIC_LIGHT_ROUNDING         = -1;
+constexpr bool    OMARCHY_DEFAULT_TRAFFIC_LIGHT_BUTTONS  = false;
+constexpr int64_t OMARCHY_DEFAULT_BUTTON_ROUNDING        = -1;
 
 struct SOmarchyRGBA {
   double r = 0.0;
@@ -39,8 +40,9 @@ enum class EOmarchyTrafficLightGlyph {
   Fullscreen,
 };
 
-// True when button_rounding selects circular traffic-light buttons (< 0).
-bool omarchyUseTrafficLightStyle(int64_t buttonRounding);
+// True when traffic_light_buttons opts into smooth Cairo circular buttons.
+// Defaulting to false preserves legacy button_rounding behavior (including -1).
+bool omarchyUseTrafficLightStyle(bool trafficLightButtons);
 
 // Clamps inactive_title_opacity to [0, 1] (NaN falls back to 1.0).
 float omarchyClampInactiveTitleOpacity(float opacity);

@@ -5,7 +5,7 @@
 #include <limits>
 #include <numbers>
 
-bool omarchyUseTrafficLightStyle(const int64_t buttonRounding) { return buttonRounding < 0; }
+bool omarchyUseTrafficLightStyle(const bool trafficLightButtons) { return trafficLightButtons; }
 
 float omarchyClampInactiveTitleOpacity(const float opacity) {
   if (std::isnan(opacity))
@@ -125,16 +125,19 @@ cairo_surface_t *omarchyDrawTrafficLightCircle(const float buttonSize, const flo
   constexpr double TAU = 2.0 * std::numbers::pi;
 
   if (stroke > 0.0 && border.a >= 0.999) {
-    // Draw opaque rims as an outer disk plus an inset fill disk so the fill
-    // never fringes through the anti-aliased outer circumference.
+    // Draw opaque rims as an outer disk, then replace the interior with SOURCE
+    // so transparent/translucent fills preserve center alpha while never
+    // fringing through the anti-aliased outer circumference.
     cairo_arc(cr, m.center, m.center, m.radius, 0.0, TAU);
     cairo_set_source_rgba(cr, border.r, border.g, border.b, border.a);
     cairo_fill(cr);
 
-    if (m.radius > stroke && fill.a > 0.0) {
+    if (m.radius > stroke) {
+      cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
       cairo_arc(cr, m.center, m.center, m.radius - stroke, 0.0, TAU);
       cairo_set_source_rgba(cr, fill.r, fill.g, fill.b, fill.a);
       cairo_fill(cr);
+      cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
     }
   } else {
     if (fill.a > 0.0) {

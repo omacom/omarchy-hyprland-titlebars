@@ -26,6 +26,7 @@ These are in addition to the upstream `plugin.hyprbars` titlebar settings.
 | `bar_app_icon` | false | Shows the app's icon in the titlebar, with the title or on its own when `bar_title_enabled` is false. Unclaimed `org.omarchy.*` windows fall back to the `omarchy` icon; windows without an icon stay blank. |
 | `bar_color_inactive` | transparent | Inactive titlebar color; transparent falls back to `bar_color`. |
 | `inactive_title_opacity` | `1.0` | Opacity multiplier (`0.0` to `1.0`) for the title and app icon on unfocused windows. |
+| `traffic_light_buttons` | false | Draws non-imaged buttons as smooth Cairo circular traffic lights with vector glyphs and group hover. |
 | `workspace_tag` | empty | When set, titlebars apply only to floating windows with this tag. Removing the tag or tiling the window immediately releases titlebar space. |
 
 ## Following a window's own decorations
@@ -74,7 +75,7 @@ The shapes share one frame, half the button's size, and one stroke, a twentieth 
 
 ## Traffic-light buttons
 
-Setting `button_rounding = -1` switches non-imaged buttons from rounded rectangles to smooth Cairo-rendered circles drawn at the monitor's physical pixel scale, avoiding snapped rounded-rect artifacts at 1x and fractional scales such as 1.5x. Existing square and rounded-rect configs (`button_rounding >= 0`) are unaffected.
+Setting `traffic_light_buttons = true` switches non-imaged buttons from rounded rectangles to smooth Cairo-rendered circles drawn at the monitor's physical pixel scale, avoiding snapped rounded-rect artifacts at 1x and fractional scales such as 1.5x. Existing configs keep legacy rendering until opted in, including the default `button_rounding = -1`.
 
 In traffic-light mode:
 
@@ -89,7 +90,7 @@ hl.config({
     hyprbars = {
       enabled = true,
       bar_buttons_alignment = "left",
-      button_rounding = -1,
+      traffic_light_buttons = true,
       icon_on_hover = true,
       inactive_button_color = "rgb(555555)",
       inactive_title_opacity = 0.5,
@@ -103,7 +104,7 @@ hl.plugin.hyprbars.add_button({
 })
 hl.plugin.hyprbars.add_button({
   bg_color = "rgb(febc2e)", fg_color = "rgb(995700)", size = 12, icon = "minimize",
-  action = [[hyprctl dispatch 'hl.dsp.window.movetoworkspacesilent({ workspace = "special:minimized", window = "address:%WINDOW%" })']],
+  action = [[hyprctl dispatch 'hl.dsp.window.move({ workspace = "special:minimized", follow = false, window = "address:%WINDOW%" })']],
 })
 hl.plugin.hyprbars.add_button({
   bg_color = "rgb(28c840)", fg_color = "rgb(006500)", size = 12, icon = "fullscreen",

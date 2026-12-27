@@ -138,7 +138,7 @@ private:
 
   SButtonLayout buttonLayout();
   int buttonAt(const SButtonLayout &layout, const Vector2D &coords);
-  unsigned int trafficGroupHoverMask(const SButtonLayout &layout);
+  unsigned int trafficGroupHoverMask(const SButtonLayout &layout, bool focused, unsigned int hoverState, float scale);
   bool doButtonPress(const Vector2D &coords);
 
   CBox assignedBoxGlobal();
