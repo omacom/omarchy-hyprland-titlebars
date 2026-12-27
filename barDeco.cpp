@@ -30,13 +30,17 @@
 #include <hyprland/src/pointer/cursor/CursorShapeOverrideController.hpp>
 #include "appName.hpp"
 #include "decorationMode.hpp"
+#include "images.hpp"
 #include "trafficLight.hpp"
 #include <hyprgraphics/image/Image.hpp>
 
 #include <algorithm>
+#include <arpa/inet.h>
 #include <climits>
-#include <filesystem>
-#include <fstream>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <iterator>
 
 using namespace Render::GL;
@@ -555,20 +559,39 @@ float COmarchyFloatingHyprBar::iconSpace() {
 }
 
 // More than any icon or bar needs, and little enough to read while drawing.
-static constexpr size_t MAX_IMAGE_BYTES = 8 << 20;
+static constexpr off_t MAX_IMAGE_BYTES = 8 << 20;
+static constexpr uint32_t MAX_PNG_SIDE = 4096;
+
+// The bytes of an image, or nothing when they aren't there to decode: a regular
+// file, as reading a FIFO would hang the compositor, and not enormous, on disk
+// or once a PNG is unpacked.
+static std::string readImage(const std::string &path) {
+  const Hyprutils::OS::CFileDescriptor FD{open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC)};
+  struct stat info;
+  if (!FD.isValid() || fstat(FD.get(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size > MAX_IMAGE_BYTES)
+    return "";
+
+  std::string bytes(info.st_size, '\0');
+  if (read(FD.get(), bytes.data(), bytes.size()) != info.st_size)
+    return "";
+
+  // A PNG starts with its signature, a chunk's length and name, and its size.
+  if (bytes.starts_with("\x89PNG")) {
+    const auto side = [&](const size_t at) {
+      uint32_t value = UINT32_MAX;
+      if (bytes.size() >= at + sizeof(value))
+        std::memcpy(&value, bytes.data() + at, sizeof(value));
+      return ntohl(value);
+    };
+    if (side(16) > MAX_PNG_SIDE || side(20) > MAX_PNG_SIDE)
+      return "";
+  }
+  return bytes;
+}
 
 // An SVG that fills whatever size it is drawn at, where it would otherwise keep
 // its proportions and leave the rest of the bar bare.
-static std::string stretchedSVG(const std::string &path) {
-  // read() notes a failing disk on the stream, where a stream iterator throws,
-  // which here would end the session.
-  std::ifstream file(path, std::ios::binary);
-  std::string svg(MAX_IMAGE_BYTES, '\0');
-  file.read(svg.data(), svg.size());
-  if (file.bad())
-    return "";
-  svg.resize(file.gcount());
-
+static std::string stretchedSVG(std::string svg) {
   const auto TAG = svg.find("<svg");
   const auto END = TAG == std::string::npos ? TAG : svg.find('>', TAG);
   if (END == std::string::npos)
@@ -587,8 +610,7 @@ static std::string stretchedSVG(const std::string &path) {
   return svg;
 }
 
-// A texture that knows whether anything can show through it.
-static SP<Render::ITexture> createTexture(cairo_surface_t *surface) {
+SP<Render::ITexture> omarchyCreateTexture(cairo_surface_t *surface) {
   const auto TEXTURE = g_pHyprRenderer->createTexture(surface);
   if (!TEXTURE)
     return nullptr;
@@ -611,29 +633,19 @@ static SP<Render::ITexture> createTexture(cairo_surface_t *surface) {
 // at the size it will show. Any other image loads at its own size, often 256px,
 // and the GPU shrinking that tenfold samples it without filtering into jagged
 // edges, so cairo scales it down first.
-static SP<Render::ITexture> loadImage(const std::string &path, const int width, const int height, const bool stretch) {
-  if (path.empty() || width < 1 || height < 1)
+cairo_surface_t *omarchyLoadSurface(const std::string &path, const int width, const int height, const bool stretch) {
+  if (width < 1 || height < 1)
     return nullptr;
 
-  // Only a regular file: opening a FIFO would hang the compositor.
-  std::error_code error;
-  if (!std::filesystem::is_regular_file(path, error))
-    return nullptr;
-  const auto BYTES = std::filesystem::file_size(path, error);
-  if (error || BYTES > MAX_IMAGE_BYTES)
+  auto       bytes = readImage(path);
+  const bool SVG = path.ends_with(".svg");
+  if (SVG && stretch)
+    bytes = stretchedSVG(std::move(bytes));
+  if (bytes.empty())
     return nullptr;
 
-  const Vector2D SIZE{width, height};
-  std::string svg;
-  if (stretch && path.ends_with(".svg")) {
-    svg = stretchedSVG(path);
-    if (svg.empty())
-      return nullptr;
-  }
-
-  const auto IMAGE = svg.empty() ? makeUnique<Hyprgraphics::CImage>(path, SIZE)
-                                 : makeUnique<Hyprgraphics::CImage>(std::span{reinterpret_cast<const uint8_t *>(svg.data()), svg.size()},
-                                                                    Hyprgraphics::IMAGE_FORMAT_SVG, SIZE);
+  const auto IMAGE = makeUnique<Hyprgraphics::CImage>(std::span{reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size()},
+                                                      SVG ? Hyprgraphics::IMAGE_FORMAT_SVG : Hyprgraphics::IMAGE_FORMAT_AUTO, Vector2D{width, height});
   if (!IMAGE->success() || !IMAGE->cairoSurface())
     return nullptr;
 
@@ -643,7 +655,7 @@ static SP<Render::ITexture> loadImage(const std::string &path, const int width, 
   if (SOURCEW <= 0 || SOURCEH <= 0)
     return nullptr;
   if (SOURCEW == width && SOURCEH == height)
-    return createTexture(SOURCE);
+    return cairo_surface_reference(SOURCE);
 
   const auto SCALED = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
   // Cairo won't make one past 32767 pixels, as an enormous bar_height asks for.
@@ -666,8 +678,15 @@ static SP<Render::ITexture> loadImage(const std::string &path, const int width, 
   cairo_destroy(CAIRO);
   cairo_surface_flush(SCALED);
 
-  const auto TEXTURE = createTexture(SCALED);
-  cairo_surface_destroy(SCALED);
+  return SCALED;
+}
+
+static SP<Render::ITexture> loadImage(const std::string &path, const int width, const int height, const bool stretch) {
+  const auto SURFACE = omarchyLoadSurface(path, width, height, stretch);
+  if (!SURFACE)
+    return nullptr;
+  const auto TEXTURE = omarchyCreateTexture(SURFACE);
+  cairo_surface_destroy(SURFACE);
   return TEXTURE;
 }
 

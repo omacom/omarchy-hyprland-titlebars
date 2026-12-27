@@ -136,6 +136,29 @@ hl.plugin.hyprbars.add_button({
 
 Images are kept until the config reloads, which reads the files again.
 
+## Window frames
+
+A frame goes around the window and its titlebar, drawn from one square image cut in nine as CSS's `border-image` is: the corners stay as they are and the edges repeat between them, a whole number of times. Every window gets one, tiled or floating, whether or not titlebars are enabled. Without an image there is no frame.
+
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `frame_image` | empty | An SVG or a PNG. One that can't be drawn leaves no frame and no room for it. |
+| `frame_image_inactive` | empty | The same for a window without focus; empty uses `frame_image`. |
+| `frame_size` | 12 | Width of the frame, up to 128. |
+| `frame_slice` | 12 | Side of the image's corners, in its own pixels. |
+| `frame_repeat` | 12 | Length of what repeats between the corners, in its own pixels. The image is square, so its side is this and two corners, at most 1024. |
+
+```lua
+hl.config({
+  general = { border_size = 0, extend_border_grab_area = 16 },
+  plugin = { hyprbars = { frame_image = "/path/to/knit.svg", frame_size = 15, frame_slice = 20, frame_repeat = 24 } },
+})
+```
+
+The frame rounds with the window, so draw the image with square corners. Inside a rounded corner the image's middle shows, so fill it in. Hyprland's own border still draws between the window and the frame unless `border_size` is 0, and windows resize from as much of the frame as `extend_border_grab_area` covers.
+
+The `hyprbars:no_frame` window rule leaves a window without one.
+
 ## Button hover
 
 A button under the pointer is highlighted in its own icon color at low opacity, so the effect follows any theme without a setting of its own.
