@@ -687,6 +687,17 @@ end
     capture('frame-rounded')
     frame_config(scratch / 'frame.svg', ', decoration = { rounding = 0 }')
 
+    # A change on its own shows without a reload.
+    assert frame_probe(kept, 10, 2) == RED
+    ctl('eval', 'hl.config({ plugin = { hyprbars = { frame_repeat = 12 } } })')
+    time.sleep(.25)
+    assert frame_probe(kept, 10, 2) == GREEN, 'A live frame_repeat kept the old frame'
+    ctl('eval', 'hl.config({ plugin = { hyprbars = { frame_size = 24, frame_repeat = 24 } } })')
+    time.sleep(.25)
+    window = by_address(kept)
+    assert pixel(window['at'][0] - 22, window['at'][1] - 30 - 22) == RED, 'A live frame_size kept the old frame'
+    frame_config(scratch / 'frame.svg')
+
     # A press on a frame goes to its own window, not to one behind it.
     ctl('dispatch', f'hl.dsp.window.move({{ x = 100, y = 120, window = "address:{kept}" }})')
     behind = spawn_client(['foot', '--app-id=omarchy-titlebars-frames', '--title=Behind', 'sleep', '60'])
@@ -715,6 +726,14 @@ end
       ctl('eval', f'hl.config({{ plugin = {{ hyprbars = {{ {values} }} }} }})')
       time.sleep(.25)
       assert compositor.poll() is None and maximized_top() == bare, f'{values} left room for a frame'
+    frame_config(scratch / 'frame.svg')
+    ctl('eval', 'hl.window_rule({ name = "test-undecorated", match = { class = ".*" }, decorate = false })')
+    time.sleep(.25)
+    undecorated = maximized_top()
+    ctl('eval', 'hl.config({ plugin = { hyprbars = { frame_image = "" } } })')
+    time.sleep(.25)
+    assert maximized_top() == undecorated, 'An undecorated window left room for a frame'
+    ctl('eval', 'hl.window_rule({ name = "test-undecorated", match = { class = ".*" }, decorate = true })')
     frame_config(scratch / 'frame.svg')
     ctl('eval', 'hl.window_rule({ name = "test-no-frame", match = { class = ".*" }, ["hyprbars:no_frame"] = true })')
     time.sleep(.25)

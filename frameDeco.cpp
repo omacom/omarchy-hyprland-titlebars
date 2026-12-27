@@ -19,6 +19,11 @@ using namespace Render::GL;
 static constexpr uint32_t ALL_EDGES = DECORATION_EDGE_TOP | DECORATION_EDGE_BOTTOM | DECORATION_EDGE_LEFT | DECORATION_EDGE_RIGHT;
 
 static constexpr int MAX_IMAGE_SIDE = 1024;
+// The same side as drawn, in physical pixels.
+static constexpr int MAX_DRAWN_SIDE = 4096;
+static constexpr size_t MAX_CACHE_BYTES = 64 << 20;
+
+static int frameSize() { return std::clamp<Config::INTEGER>(g_pOmarchyFloatingGlobalState->config.frameSize->value(), 0, 128); }
 
 // The side the config says the image has: two corners and what repeats between
 // them. 0 when that makes no frame.
@@ -27,7 +32,8 @@ static int imageSide() {
   const auto SLICE = CONFIG.frameSlice->value(), REPEAT = CONFIG.frameRepeat->value();
   if (SLICE < 1 || REPEAT < 1 || SLICE > MAX_IMAGE_SIDE || REPEAT > MAX_IMAGE_SIDE || SLICE * 2 + REPEAT > MAX_IMAGE_SIDE)
     return 0;
-  return CONFIG.frameSize->value() * REPEAT / SLICE > MAX_IMAGE_SIDE ? 0 : SLICE * 2 + REPEAT;
+  const auto SIDE = SLICE * 2 + REPEAT;
+  return frameSize() * SIDE / SLICE > MAX_IMAGE_SIDE ? 0 : SIDE;
 }
 
 static bool loads(const std::string &path) {
@@ -61,12 +67,12 @@ COmarchyFloatingFrame::~COmarchyFloatingFrame() {
 int COmarchyFloatingFrame::size() {
   const auto &STATE = g_pOmarchyFloatingGlobalState;
   const auto PWINDOW = m_pWindow.lock();
-  if (!PWINDOW || frameImage(true).empty())
+  if (!PWINDOW || !PWINDOW->m_ruleApplicator->decorate().valueOrDefault() || frameImage(true).empty())
     return 0;
   const auto &PROPS = PWINDOW->m_ruleApplicator->m_otherProps.props;
   if (PROPS.contains(STATE->noframeRuleIdx) && truthy(PROPS.at(STATE->noframeRuleIdx)->effect))
     return 0;
-  return std::clamp<Config::INTEGER>(STATE->config.frameSize->value(), 0, 128);
+  return frameSize();
 }
 
 SDecorationPositioningInfo COmarchyFloatingFrame::getPositioningInfo() {
@@ -138,20 +144,20 @@ static void roundedPath(cairo_t *cr, const double x, const double y, const doubl
 // Cuts the frame of the smallest window that has a straight stretch of every
 // edge into the eight pieces drawn around any window. The corner pieces reach
 // past the curve of the window's own corners, where they show the image's middle.
-static SOmarchyFloatingFrameTextures buildFrame(const std::string &path, const int px, const int rounding, const double power) {
-  const auto &CONFIG = g_pOmarchyFloatingGlobalState->config;
+static SOmarchyFloatingFrameTextures buildFrame(const std::string &path, const int px, const int tile, const int rounding, const double power) {
   SOmarchyFloatingFrameTextures frame;
 
-  const int TILE = std::max(1, int(std::round(double(px) * CONFIG.frameRepeat->value() / CONFIG.frameSlice->value())));
-  const auto ART = omarchyLoadSurface(path, TILE + px * 2, TILE + px * 2, true);
+  if (tile + px * 2 > MAX_DRAWN_SIDE)
+    return frame;
+  const auto ART = omarchyLoadSurface(path, tile + px * 2, tile + px * 2, true);
   if (!ART)
     return frame;
 
   // A whole number of tiles between the corners, so both ends start on one, and
   // one of them clear of the curve of both.
   const int CORNER = px + rounding;
-  const int CURVED = (rounding + TILE - 1) / TILE;
-  const int MIDDLE = TILE * (CURVED * 2 + 1);
+  const int CURVED = (rounding + tile - 1) / tile;
+  const int MIDDLE = tile * (CURVED * 2 + 1);
   const int SIDE = px * 2 + MIDDLE;
 
   const auto cut = [&](const int x, const int y, const int w, const int h) {
@@ -161,7 +167,7 @@ static SOmarchyFloatingFrameTextures buildFrame(const std::string &path, const i
 
     // The first corner, the repeated middle and the last corner, both ways:
     // where each is in the image and in the frame.
-    const int FROM[] = {0, px, px + TILE}, SPAN[] = {px, TILE, px}, TO[] = {0, px, px + MIDDLE}, LENGTH[] = {px, MIDDLE, px};
+    const int FROM[] = {0, px, px + tile}, SPAN[] = {px, tile, px}, TO[] = {0, px, px + MIDDLE}, LENGTH[] = {px, MIDDLE, px};
     for (int row = 0; row < 3; ++row)
       for (int column = 0; column < 3; ++column) {
         const auto PART = cairo_surface_create_for_rectangle(ART, FROM[column], FROM[row], SPAN[column], SPAN[row]);
@@ -193,27 +199,36 @@ static SOmarchyFloatingFrameTextures buildFrame(const std::string &path, const i
     return TEXTURE;
   };
 
-  const int FAR = SIDE - CORNER, STRAIGHT = px + CURVED * TILE;
+  const int FAR = SIDE - CORNER, STRAIGHT = px + CURVED * tile;
   frame.corners = {cut(0, 0, CORNER, CORNER), cut(FAR, 0, CORNER, CORNER), cut(0, FAR, CORNER, CORNER), cut(FAR, FAR, CORNER, CORNER)};
-  frame.edges = {cut(STRAIGHT, 0, TILE, px), cut(STRAIGHT, SIDE - px, TILE, px), cut(0, STRAIGHT, px, TILE), cut(SIDE - px, STRAIGHT, px, TILE)};
+  frame.edges = {cut(STRAIGHT, 0, tile, px), cut(STRAIGHT, SIDE - px, tile, px), cut(0, STRAIGHT, px, tile), cut(SIDE - px, STRAIGHT, px, tile)};
   cairo_surface_destroy(ART);
 
   const auto made = [](const auto &texture) { return texture && texture->m_texID != 0; };
   if (std::ranges::all_of(frame.corners, made) && std::ranges::all_of(frame.edges, made))
-    frame.tile = TILE;
+    frame.tile = tile;
+  frame.bytes = size_t(4) * 4 * (size_t(CORNER) * CORNER + size_t(tile) * px);
   return frame;
 }
 
 static const SOmarchyFloatingFrameTextures &frameTextures(const std::string &path, const int px, const int rounding, const double power) {
+  const auto &CONFIG = g_pOmarchyFloatingGlobalState->config;
+  const int TILE = std::max(1, int(std::round(double(px) * CONFIG.frameRepeat->value() / CONFIG.frameSlice->value())));
+
   auto &cache = g_pOmarchyFloatingGlobalState->frameTextures;
-  const auto KEY = std::format("{}:{}:{}:{}", px, rounding, power, path);
+  const auto KEY = std::format("{}:{}:{}:{}:{}", px, TILE, rounding, power, path);
   // One for each image, monitor scale and rounding in use, so this many are
   // mostly of a rounding that is being changed.
-  if (cache.size() >= 32 && !cache.contains(KEY))
-    cache.clear();
+  if (!cache.contains(KEY)) {
+    size_t bytes = 0;
+    for (const auto &[_, frame] : cache)
+      bytes += frame.bytes;
+    if (cache.size() >= 32 || bytes > MAX_CACHE_BYTES)
+      cache.clear();
+  }
   const auto [slot, fresh] = cache.try_emplace(KEY);
   if (fresh || (slot->second.tile && slot->second.corners[0]->m_texID == 0))
-    slot->second = buildFrame(path, px, rounding, power);
+    slot->second = buildFrame(path, px, TILE, rounding, power);
   return slot->second;
 }
 
@@ -231,9 +246,11 @@ void COmarchyFloatingFrame::renderPass(Render::CRenderContext &ctx, PHLMONITOR m
     box->translate(-monitor->m_position).scale(monitor->m_scale).round();
 
   const auto RADIUS = PWINDOW->presentation().rounding();
-  const int ROUNDING = RADIUS > 0 ? std::round((RADIUS + PWINDOW->presentation().borderSize()) * monitor->m_scale) : 0;
-  if (inner.w < ROUNDING * 2 || inner.h < ROUNDING * 2)
+  if (inner.w < 1 || inner.h < 1)
     return;
+  // A window too small for its rounding is as round as it can be.
+  const int WANTED = RADIUS > 0 ? std::round((RADIUS + PWINDOW->presentation().borderSize()) * monitor->m_scale) : 0;
+  const int ROUNDING = std::min<int>(WANTED, std::min(inner.w, inner.h) / 2);
 
   const auto IMAGE = frameImage(PWINDOW == Desktop::focusState()->window());
   if (IMAGE.empty())

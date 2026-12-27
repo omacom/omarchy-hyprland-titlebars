@@ -299,14 +299,19 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
   state->config.workspaceTag =
       makeShared<Config::Values::CStringValue>("plugin:hyprbars:workspace_tag", "Restrict bars to windows with this tag", "");
 
-  state->config.frameImage =
-      makeShared<Config::Values::CStringValue>("plugin:hyprbars:frame_image", "Square SVG or PNG cut in nine to frame every window; empty means no frame", "");
-  state->config.frameImageInactive =
-      makeShared<Config::Values::CStringValue>("plugin:hyprbars:frame_image_inactive", "Inactive window's frame; empty means use frame_image", "");
-  state->config.frameSize = makeShared<Config::Values::CIntValue>("plugin:hyprbars:frame_size", "Width of the frame", 12);
-  state->config.frameSlice = makeShared<Config::Values::CIntValue>("plugin:hyprbars:frame_slice", "Side of the frame image's corners, in its own pixels", 12);
-  state->config.frameRepeat =
-      makeShared<Config::Values::CIntValue>("plugin:hyprbars:frame_repeat", "Length of the frame image between its corners, in its own pixels", 12);
+  // An edit to these reaches the windows there are without a reload.
+  constexpr auto WINDOWS = Config::Supplementary::REFRESH_WINDOW_STATES;
+  const auto frameText = [](const char *name, const char *description) {
+    return makeShared<Config::Values::CStringValue>(name, description, "", Config::Values::SStringValueOptions{.refresh = WINDOWS});
+  };
+  const auto frameNumber = [](const char *name, const char *description) {
+    return makeShared<Config::Values::CIntValue>(name, description, 12, Config::Values::SIntValueOptions{.refresh = WINDOWS});
+  };
+  state->config.frameImage = frameText("plugin:hyprbars:frame_image", "Square SVG or PNG cut in nine to frame every window; empty means no frame");
+  state->config.frameImageInactive = frameText("plugin:hyprbars:frame_image_inactive", "Inactive window's frame; empty means use frame_image");
+  state->config.frameSize = frameNumber("plugin:hyprbars:frame_size", "Width of the frame");
+  state->config.frameSlice = frameNumber("plugin:hyprbars:frame_slice", "Side of the frame image's corners, in its own pixels");
+  state->config.frameRepeat = frameNumber("plugin:hyprbars:frame_repeat", "Length of the frame image between its corners, in its own pixels");
 
   const SP<Config::Values::IValue> configValues[] = {
       state->config.frameImage,

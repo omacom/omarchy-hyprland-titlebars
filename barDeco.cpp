@@ -34,10 +34,12 @@
 #include <hyprgraphics/image/Image.hpp>
 
 #include <algorithm>
-#include <array>
+#include <arpa/inet.h>
 #include <climits>
-#include <filesystem>
-#include <fstream>
+#include <cstring>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <iterator>
 
 using namespace Render::GL;
@@ -556,21 +558,39 @@ float COmarchyFloatingHyprBar::iconSpace() {
 }
 
 // More than any icon or bar needs, and little enough to read while drawing.
-static constexpr size_t MAX_IMAGE_BYTES = 8 << 20;
+static constexpr off_t MAX_IMAGE_BYTES = 8 << 20;
 static constexpr uint32_t MAX_PNG_SIDE = 4096;
+
+// The bytes of an image, or nothing when they aren't there to decode: a regular
+// file, as reading a FIFO would hang the compositor, and not enormous, on disk
+// or once a PNG is unpacked.
+static std::string readImage(const std::string &path) {
+  const Hyprutils::OS::CFileDescriptor FD{open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC)};
+  struct stat info;
+  if (!FD.isValid() || fstat(FD.get(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size > MAX_IMAGE_BYTES)
+    return "";
+
+  std::string bytes(info.st_size, '\0');
+  if (read(FD.get(), bytes.data(), bytes.size()) != info.st_size)
+    return "";
+
+  // A PNG starts with its signature, a chunk's length and name, and its size.
+  if (bytes.starts_with("\x89PNG")) {
+    const auto side = [&](const size_t at) {
+      uint32_t value = UINT32_MAX;
+      if (bytes.size() >= at + sizeof(value))
+        std::memcpy(&value, bytes.data() + at, sizeof(value));
+      return ntohl(value);
+    };
+    if (side(16) > MAX_PNG_SIDE || side(20) > MAX_PNG_SIDE)
+      return "";
+  }
+  return bytes;
+}
 
 // An SVG that fills whatever size it is drawn at, where it would otherwise keep
 // its proportions and leave the rest of the bar bare.
-static std::string stretchedSVG(const std::string &path) {
-  // read() notes a failing disk on the stream, where a stream iterator throws,
-  // which here would end the session.
-  std::ifstream file(path, std::ios::binary);
-  std::string svg(MAX_IMAGE_BYTES, '\0');
-  file.read(svg.data(), svg.size());
-  if (file.bad())
-    return "";
-  svg.resize(file.gcount());
-
+static std::string stretchedSVG(std::string svg) {
   const auto TAG = svg.find("<svg");
   const auto END = TAG == std::string::npos ? TAG : svg.find('>', TAG);
   if (END == std::string::npos)
@@ -587,20 +607,6 @@ static std::string stretchedSVG(const std::string &path) {
 
   svg.insert(TAG + 4, " preserveAspectRatio=\"none\"");
   return svg;
-}
-
-bool omarchyLoadable(const std::string &path) {
-  std::error_code error;
-  if (path.empty() || !std::filesystem::is_regular_file(path, error) || std::filesystem::file_size(path, error) > MAX_IMAGE_BYTES || error)
-    return false;
-
-  // A PNG starts with its signature, a chunk's length and name, and its size.
-  std::array<unsigned char, 24> head{};
-  std::ifstream(path, std::ios::binary).read(reinterpret_cast<char *>(head.data()), head.size());
-  if (!std::equal(head.begin(), head.begin() + 8, "\x89PNG\r\n\x1a\n", [](const unsigned char a, const char b) { return a == static_cast<unsigned char>(b); }))
-    return true;
-  const auto number = [&](const int at) { return uint32_t(head[at]) << 24 | head[at + 1] << 16 | head[at + 2] << 8 | head[at + 3]; };
-  return number(16) <= MAX_PNG_SIDE && number(20) <= MAX_PNG_SIDE;
 }
 
 SP<Render::ITexture> omarchyCreateTexture(cairo_surface_t *surface) {
@@ -630,20 +636,15 @@ cairo_surface_t *omarchyLoadSurface(const std::string &path, const int width, co
   if (width < 1 || height < 1)
     return nullptr;
 
-  if (!omarchyLoadable(path))
+  auto       bytes = readImage(path);
+  const bool SVG = path.ends_with(".svg");
+  if (SVG && stretch)
+    bytes = stretchedSVG(std::move(bytes));
+  if (bytes.empty())
     return nullptr;
 
-  const Vector2D SIZE{width, height};
-  std::string svg;
-  if (stretch && path.ends_with(".svg")) {
-    svg = stretchedSVG(path);
-    if (svg.empty())
-      return nullptr;
-  }
-
-  const auto IMAGE = svg.empty() ? makeUnique<Hyprgraphics::CImage>(path, SIZE)
-                                 : makeUnique<Hyprgraphics::CImage>(std::span{reinterpret_cast<const uint8_t *>(svg.data()), svg.size()},
-                                                                    Hyprgraphics::IMAGE_FORMAT_SVG, SIZE);
+  const auto IMAGE = makeUnique<Hyprgraphics::CImage>(std::span{reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size()},
+                                                      SVG ? Hyprgraphics::IMAGE_FORMAT_SVG : Hyprgraphics::IMAGE_FORMAT_AUTO, Vector2D{width, height});
   if (!IMAGE->success() || !IMAGE->cairoSurface())
     return nullptr;
 

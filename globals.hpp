@@ -42,6 +42,7 @@ struct SOmarchyFloatingFrameTextures {
   // How long an edge runs before it repeats, in physical pixels. 0 when the
   // image won't load.
   int tile = 0;
+  size_t bytes = 0;
   // Top left, top right, bottom left, bottom right; top, bottom, left, right.
   std::array<SP<Render::ITexture>, 4> corners, edges;
 };
