@@ -71,9 +71,14 @@ static void onPreConfigReload() {
 
 // Fontconfig and Pango read the fonts there are once, so one installed since
 // Hyprland started, by the theme that just set bar_text_font, needs a fresh look.
+// Fontconfig doesn't notice a config file that wasn't there before, as a theme's
+// is, so a new font always gets one.
 static void refreshFonts() {
-  if (FcConfigUptoDate(nullptr))
+  static std::string lastFont;
+  const std::string font = g_pOmarchyFloatingGlobalState->config.barTextFont->value();
+  if (font == lastFont && FcConfigUptoDate(nullptr))
     return;
+  lastFont = font;
   FcInitReinitialize();
   pango_cairo_font_map_set_default(nullptr);
 }
