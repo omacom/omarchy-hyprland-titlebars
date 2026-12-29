@@ -621,12 +621,13 @@ end
     time.sleep(.25)
     capture('images-rounded')
     # With no border between them, the window's corners run square up to the
-    # bar, in its own color.
-    ctl('eval', 'hl.config({ general = { border_size = 0 } })')
-    time.sleep(.25)
-    corner, inside = bar_probe(kept, 1, 31), bar_probe(kept, 60, 31)
-    assert all(abs(c - i) <= 3 for c, i in zip(corner, inside)), f'the bar showed behind the window corner: {corner}, not {inside}'
-    ctl('eval', 'hl.config({ general = { border_size = 2 } })')
+    # bar, in its own color and as solid as the rest of it.
+    for opacity in 1, .5:
+        ctl('eval', f'hl.config({{ general = {{ border_size = 0 }}, decoration = {{ active_opacity = {opacity}, shadow = {{ enabled = false }} }} }})')
+        time.sleep(.5)
+        corner, inside = bar_probe(kept, 1, 31), bar_probe(kept, 60, 45)
+        assert all(abs(c - i) <= 3 for c, i in zip(corner, inside)), f'the bar showed behind the window corner at opacity {opacity}: {corner}, not {inside}'
+    ctl('eval', 'hl.config({ general = { border_size = 2 }, decoration = { active_opacity = 1, shadow = { enabled = true } } })')
     # Of a see-through window, the image is as solid as the window is, with no
     # bar color showing through it.
     ctl('eval', 'hl.config({ decoration = { rounding = 0, active_opacity = 0.5 }, plugin = { hyprbars = { bar_color = "rgb(ffffff)" } } })')

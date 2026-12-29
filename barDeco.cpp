@@ -936,18 +936,19 @@ void COmarchyFloatingHyprBar::draw(Render::CRenderContext &ctx, PHLMONITOR pMoni
 void COmarchyFloatingHyprBar::squareTopCorners(Render::CRenderContext &ctx, PHLMONITOR pMonitor, const float a, const double rounding) {
   const auto PWINDOW = m_pWindow.lock();
   const auto SURFACE = PWINDOW->resource();
-  if (!SURFACE)
-    return;
-
   const auto PWORKSPACE = PWINDOW->m_workspace;
   const auto OFFSET = PWORKSPACE && !(PWINDOW->m_state & Desktop::View::WINDOW_STATE_PINNED) ? PWORKSPACE->m_renderOffset->value() : Vector2D();
   const auto POS = PWINDOW->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) + PWINDOW->presentation().floatingOffset() + OFFSET - pMonitor->m_position;
   const auto SIZE = PWINDOW->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
 
-  CBox top = CBox{POS.x, POS.y, SIZE.x, std::min(rounding, SIZE.y)}.scale(pMonitor->m_scale).round();
-  ctx.m_data.renderModif.applyToBox(top);
+  CRegion corners;
+  for (const double X : {POS.x, POS.x + SIZE.x - rounding}) {
+    CBox corner = CBox{X, POS.y, rounding, rounding}.scale(pMonitor->m_scale).round();
+    ctx.m_data.renderModif.applyToBox(corner);
+    corners.add(corner);
+  }
   CRegion damage = ctx.m_data.damage;
-  damage.intersect(top);
+  damage.intersect(corners);
   if (damage.empty())
     return;
 
@@ -1116,6 +1117,19 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
     ctx.m_data.renderModif = savedRenderModif;
   }
 
+  // A border between the bar and the window curves with the window, and has the
+  // bar behind its corners. Without one the bar ends where the window starts.
+  const bool SQUARE = ROUNDING && (PRECEDENCE || PWINDOW->presentation().borderSize() == 0) && PWINDOW->resource() && PWINDOW->resource()->m_current.texture;
+  const CRegion DAMAGE = ctx.m_data.damage;
+  if (SQUARE) {
+    CBox content = CBox{PWINDOW->position(Desktop::View::IGeometric::GEOMETRIC_CURRENT) + PWINDOW->presentation().floatingOffset() + WORKSPACEOFFSET - pMonitor->m_position,
+                        PWINDOW->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT)}
+                       .scale(pMonitor->m_scale)
+                       .round();
+    ctx.m_data.renderModif.applyToBox(content);
+    ctx.m_data.damage.subtract(content);
+  }
+
   // Under an image nothing shows through, the color would only make the bar of
   // a see-through window more solid than the window. The rect still blurs.
   const auto IMAGE = barImage(FOCUSED, static_cast<int>(std::round(BARBUF.y)));
@@ -1138,9 +1152,10 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
                                      .primarySurfaceUVBottomRight = Vector2D(1.0, titleBarBox.h / std::max(1.0, BARBUF.y)),
                                  });
 
-  // A border between the two curves with the window, and has its corners.
-  if (ROUNDING && (PRECEDENCE || PWINDOW->presentation().borderSize() == 0))
+  if (SQUARE) {
+    ctx.m_data.damage = DAMAGE;
     squareTopCorners(ctx, pMonitor, a, ROUNDING);
+  }
 
   // The icon and title are rendered at the monitor's scale. A window dragged
   // between monitors of different scales is drawn on each, so one texture is
