@@ -91,6 +91,7 @@ private:
   Vector2D cursorRelativeToBar();
 
   void renderPass(Render::CRenderContext &ctx, PHLMONITOR, float const &a);
+  void squareTopCorners(Render::CRenderContext &ctx, PHLMONITOR pMonitor, float a, double rounding);
   void renderBarTitle(const Vector2D &bufferSize, const float scale);
   SP<Render::ITexture> iconTexture(const float scale);
   float iconSize();
