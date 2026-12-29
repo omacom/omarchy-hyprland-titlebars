@@ -31,6 +31,7 @@
 #include "appName.hpp"
 #include "decorationMode.hpp"
 #include "images.hpp"
+#include "trafficLight.hpp"
 #include <hyprgraphics/image/Image.hpp>
 
 #include <algorithm>
@@ -801,11 +802,60 @@ static SP<Render::ITexture> drawButtonShape(const std::string &shape, const CHyp
   return TEXTURE;
 }
 
+static SP<Render::ITexture> trafficLightCircleTexture(const float buttonSize, const float scale, const CHyprColor &fill,
+                                                      const Config::INTEGER borderSize, const CHyprColor &border) {
+  const int clampedBorder = static_cast<int>(std::clamp<Config::INTEGER>(borderSize, 0, 512));
+  const uint32_t borderHex = clampedBorder > 0 ? border.getAsHex() : 0u;
+  const auto key = std::format("{}:{}:{:08x}:{}:{:08x}", static_cast<int>(std::round(buttonSize * 100.0F)),
+                               static_cast<int>(std::round(scale * 100.0F)), fill.getAsHex(), clampedBorder, borderHex);
+
+  const auto [slot, fresh] = g_pOmarchyFloatingGlobalState->trafficLightTextures.try_emplace(key);
+  if (!fresh && (!slot->second || slot->second->m_texID != 0))
+    return slot->second;
+
+  cairo_surface_t *surface = omarchyDrawTrafficLightCircle(buttonSize, scale, {fill.r, fill.g, fill.b, fill.a}, static_cast<float>(clampedBorder),
+                                                           {border.r, border.g, border.b, border.a});
+  if (!surface) {
+    slot->second = nullptr;
+    return nullptr;
+  }
+
+  slot->second = g_pHyprRenderer->createTexture(surface);
+  cairo_surface_destroy(surface);
+  return slot->second;
+}
+
+std::vector<bool> COmarchyFloatingHyprBar::trafficHoveredButtons(const SButtonLayout &layout, const bool focused, const unsigned int hoverState,
+                                                                 const float scale) {
+  if (m_hidden || !g_pOmarchyFloatingGlobalState->config.enabled->value() ||
+      !omarchyUseTrafficLightStyle(g_pOmarchyFloatingGlobalState->config.trafficLightButtons->value()) || !inputIsValid())
+    return {};
+
+  const auto HEIGHT = g_pOmarchyFloatingGlobalState->config.barHeight->value();
+  std::vector<SOmarchyButtonRect> rects;
+  rects.reserve(layout.visible.size());
+  for (size_t i = 0; i < layout.visible.size(); ++i) {
+    const auto &button = g_pOmarchyFloatingGlobalState->buttons[i];
+    const bool hovered = i < 32 && (hoverState & (1u << i));
+    const bool isTrafficLight = !buttonImage(button, focused, hovered, scale).texture;
+    const auto &spot = layout.visible[i];
+    const auto pos = Vector2D{spot.x(layout.barWidth, 1.0f), (HEIGHT - spot.size) / 2.0}.floor();
+    rects.push_back({.right = spot.right, .x = pos.x, .y = pos.y, .size = spot.size, .trafficLight = isTrafficLight});
+  }
+
+  const auto coords = cursorRelativeToBar();
+  auto hovered = omarchyTrafficHoveredButtons(rects, coords.x, coords.y);
+  if (std::none_of(hovered.begin(), hovered.end(), [](const bool v) { return v; }))
+    return {};
+  return hovered;
+}
+
 void COmarchyFloatingHyprBar::renderBarButtons(Render::CRenderContext &ctx, CBox *barBox, const float scale, const float a) {
   const auto INACTIVECOLOR = g_pOmarchyFloatingGlobalState->config.inactiveButtonColor->value();
   const auto BUTTONROUNDING = g_pOmarchyFloatingGlobalState->config.buttonRounding->value();
   const auto BUTTONBORDERSIZE = g_pOmarchyFloatingGlobalState->config.buttonBorderSize->value();
   const auto BUTTONBORDERCOLOR = g_pOmarchyFloatingGlobalState->config.buttonBorderColor->value();
+  const bool TRAFFICLIGHT = omarchyUseTrafficLightStyle(g_pOmarchyFloatingGlobalState->config.trafficLightButtons->value());
 
   const auto LAYOUT = buttonLayout();
   const bool FOCUSED = m_pWindow.lock() == Desktop::focusState()->window();
@@ -822,6 +872,23 @@ void COmarchyFloatingHyprBar::renderBarButtons(Render::CRenderContext &ctx, CBox
       continue;
 
     const auto IMAGE = buttonImage(button, FOCUSED, HOVERED, scale);
+
+    if (TRAFFICLIGHT && !IMAGE.texture) {
+      const bool groupHovered = i < m_trafficButtonHovered.size() && m_trafficButtonHovered[i];
+      const auto inactiveColor = configColor(INACTIVECOLOR);
+      const bool useInactive = omarchyTrafficLightUseInactiveColor(FOCUSED, groupHovered, inactiveColor.a > 0);
+      const CHyprColor faceColor = useInactive ? inactiveColor : button.bgcol;
+      const auto borderColor = configColor(BUTTONBORDERCOLOR);
+
+      if (const auto circleTex = trafficLightCircleTexture(button.size, scale, faceColor, BUTTONBORDERSIZE, borderColor); circleTex && circleTex->m_texID != 0) {
+        const auto circleX = barBox->x + LAYOUT.visible[i].x(barBox->w, scale) + scaledButtonSize / 2.0 - circleTex->m_size.x / 2.0;
+        const auto circleY = barBox->y + barBox->h / 2.0 - circleTex->m_size.y / 2.0;
+        CBox circlePos = {circleX, circleY, circleTex->m_size.x, circleTex->m_size.y};
+        circlePos.round();
+        g_pHyprOpenGL->renderTexture(ctx, circleTex, circlePos, {.a = a});
+      }
+      continue;
+    }
 
     auto color = button.bgcol;
 
@@ -857,6 +924,7 @@ void COmarchyFloatingHyprBar::renderBarButtons(Render::CRenderContext &ctx, CBox
 
 void COmarchyFloatingHyprBar::renderBarButtonsText(Render::CRenderContext &ctx, CBox *barBox, const float scale, const float a) {
   const auto ICONONHOVER = g_pOmarchyFloatingGlobalState->config.iconOnHover->value();
+  const bool TRAFFICLIGHT = omarchyUseTrafficLightStyle(g_pOmarchyFloatingGlobalState->config.trafficLightButtons->value());
 
   const auto LAYOUT = buttonLayout();
   const bool FOCUSED = m_pWindow.lock() == Desktop::focusState()->window();
@@ -869,15 +937,25 @@ void COmarchyFloatingHyprBar::renderBarButtonsText(Render::CRenderContext &ctx, 
     // Its image is the whole button.
     const bool IMAGED = !!buttonImage(button, FOCUSED, i < 32 && (m_iButtonHoverState & (1u << i)), scale).texture;
 
-    auto &iconTex = button.iconTex[static_cast<int>(std::round(scale * 100))];
+    const int scaleKey = std::max(1, static_cast<int>(std::round(scale * 100)));
+    const int texKey = TRAFFICLIGHT ? -scaleKey : scaleKey;
+    auto &iconTex = button.iconTex[texKey];
     if (!IMAGED && (!iconTex || iconTex->m_texID == 0) && (!button.icon.empty() || !button.shape.empty())) {
       // render icon
       auto fgcol = button.userfg ? button.fgcol : (button.bgcol.r + button.bgcol.g + button.bgcol.b < 1) ? CHyprColor(0xFFFFFFFF) : CHyprColor(0xFF000000);
 
-      iconTex = drawButtonShape(button.shape, fgcol, button.size, scale);
-      const int iconFontSize = static_cast<int>(std::round(button.size * 0.62 * scale));
-      if (!iconTex && !button.icon.empty() && iconFontSize >= 1 && scaledButtonSize >= 1)
-        iconTex = g_pHyprRenderer->renderText(button.icon, fgcol, iconFontSize, false, "sans", static_cast<int>(std::round(scaledButtonSize)));
+      const auto trafficGlyph = TRAFFICLIGHT ? omarchyResolveTrafficLightGlyph(button.shape, button.icon) : EOmarchyTrafficLightGlyph::None;
+      if (trafficGlyph != EOmarchyTrafficLightGlyph::None) {
+        if (cairo_surface_t *surface = omarchyDrawTrafficLightGlyph(trafficGlyph, button.size, scale, {fgcol.r, fgcol.g, fgcol.b, fgcol.a})) {
+          iconTex = g_pHyprRenderer->createTexture(surface);
+          cairo_surface_destroy(surface);
+        }
+      } else {
+        iconTex = drawButtonShape(button.shape, fgcol, button.size, scale);
+        const int iconFontSize = static_cast<int>(std::round(button.size * 0.62 * scale));
+        if (!iconTex && !button.icon.empty() && iconFontSize >= 1 && scaledButtonSize >= 1)
+          iconTex = g_pHyprRenderer->renderText(button.icon, fgcol, iconFontSize, false, "sans", static_cast<int>(std::round(scaledButtonSize)));
+      }
     }
 
     if (!IMAGED && iconTex && iconTex->m_texID != 0) {
@@ -886,7 +964,10 @@ void COmarchyFloatingHyprBar::renderBarButtonsText(Render::CRenderContext &ctx, 
       CBox pos = {iconX, iconY, iconTex->m_size.x, iconTex->m_size.y};
       pos.round(); // snap to whole pixels, otherwise the icon is sampled at a half-pixel offset and blurs (hyprwm/hyprland-plugins#711)
 
-      if (!ICONONHOVER || (ICONONHOVER && m_iButtonHoverState > 0))
+      const bool groupHovered = i < m_trafficButtonHovered.size() && m_trafficButtonHovered[i];
+      const bool showIcon = TRAFFICLIGHT ? omarchyShouldShowTrafficLightGlyph(ICONONHOVER, groupHovered)
+                                         : (!ICONONHOVER || (ICONONHOVER && m_iButtonHoverState > 0));
+      if (showIcon)
         g_pHyprOpenGL->renderTexture(ctx, iconTex, pos, {.a = a});
     }
 
@@ -1232,11 +1313,13 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
         g_pHyprOpenGL->renderRect(ctx, plateBox, plate, {});
     }
 
+    const float titleAlpha = a * omarchyTitleOpacity(FOCUSED, g_pOmarchyFloatingGlobalState->config.inactiveTitleOpacity->value());
+
     if (ICONTEX) {
       const auto availableWidth = BARBUF.x - scaledBarPadding * 2 - scaledButtonsSize;
       if (availableWidth >= scaledIconSize) {
         CBox iconBox = {textBox.x + groupOffset, textBox.y + std::round((BARBUF.y - scaledIconSize) / 2.0), scaledIconSize, scaledIconSize};
-        g_pHyprOpenGL->renderTexture(ctx, ICONTEX, iconBox, {.a = a});
+        g_pHyprOpenGL->renderTexture(ctx, ICONTEX, iconBox, {.a = titleAlpha});
       }
     }
 
@@ -1244,8 +1327,14 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
       const auto xOffset = groupOffset + scaledIconSpace;
       const auto yOffset = std::round((BARBUF.y - m_pTextTex->m_size.y) / 2.0);
       CBox titleBox = {textBox.x + xOffset, textBox.y + yOffset, m_pTextTex->m_size.x, m_pTextTex->m_size.y};
-      g_pHyprOpenGL->renderTexture(ctx, m_pTextTex, titleBox, {.a = a});
+      g_pHyprOpenGL->renderTexture(ctx, m_pTextTex, titleBox, {.a = titleAlpha});
     }
+  }
+
+  auto trafficHovered = trafficHoveredButtons(buttonLayout(), FOCUSED, m_iButtonHoverState, pMonitor->m_scale);
+  if (trafficHovered != m_trafficButtonHovered) {
+    m_trafficButtonHovered = std::move(trafficHovered);
+    damageEntire();
   }
 
   renderBarButtons(ctx, &textBox, pMonitor->m_scale, a);
@@ -1281,6 +1370,7 @@ void COmarchyFloatingHyprBar::onConfigReloaded() {
   m_pTextTex = nullptr;
   m_titleTexByScale.clear();
   m_iconTexByScale.clear();
+  m_trafficButtonHovered.clear();
 
   g_pDecorationPositioner->repositionDeco(this);
 
@@ -1368,18 +1458,29 @@ void COmarchyFloatingHyprBar::updateRules() {
 
 void COmarchyFloatingHyprBar::damageOnButtonHover() {
   if (m_hidden || !g_pOmarchyFloatingGlobalState->config.enabled->value() || !inputIsValid()) {
-    if (m_iButtonHoverState != 0) {
+    if (m_iButtonHoverState != 0 || !m_trafficButtonHovered.empty()) {
       m_iButtonHoverState = 0;
+      m_trafficButtonHovered.clear();
       damageEntire();
     }
     return;
   }
 
-  const int HIT = buttonAt(buttonLayout(), cursorRelativeToBar());
-  const unsigned int hoverState = HIT >= 0 && HIT < 32 ? 1u << HIT : 0;
+  const auto PWINDOW = m_pWindow.lock();
+  const bool focused = PWINDOW && PWINDOW == Desktop::focusState()->window();
+  auto monitor = State::monitorState()->query().vec(g_pInputManager->getMouseCoordsInternal()).run();
+  if (!monitor && PWINDOW)
+    monitor = PWINDOW->m_monitor.lock();
+  const float scale = monitor ? monitor->m_scale : 1.0f;
 
-  if (hoverState != m_iButtonHoverState) {
+  const auto layout = buttonLayout();
+  const int HIT = buttonAt(layout, cursorRelativeToBar());
+  const unsigned int hoverState = HIT >= 0 && HIT < 32 ? 1u << HIT : 0;
+  auto trafficHovered = trafficHoveredButtons(layout, focused, hoverState, scale);
+
+  if (hoverState != m_iButtonHoverState || trafficHovered != m_trafficButtonHovered) {
     m_iButtonHoverState = hoverState;
+    m_trafficButtonHovered = std::move(trafficHovered);
     damageEntire();
   }
 }

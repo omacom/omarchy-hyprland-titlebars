@@ -29,6 +29,7 @@
 #include "barDeco.hpp"
 #include "frameDeco.hpp"
 #include "globals.hpp"
+#include "trafficLight.hpp"
 #include <hyprland/src/pointer/cursor/CursorShapeOverrideController.hpp>
 
 extern "C" {
@@ -92,6 +93,9 @@ static void onConfigReloaded() {
   g_pOmarchyFloatingGlobalState->prevButtons.clear();
   g_pOmarchyFloatingGlobalState->buttonsTouched = false;
   g_pOmarchyFloatingGlobalState->images.clear();
+  g_pOmarchyFloatingGlobalState->trafficLightTextures.clear();
+  for (auto &button : g_pOmarchyFloatingGlobalState->buttons)
+    button.iconTex.clear();
   g_pOmarchyFloatingGlobalState->frameTextures.clear();
   g_pOmarchyFloatingGlobalState->frameImages.clear();
   refreshFonts();
@@ -290,12 +294,17 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
   state->config.barPadding = makeShared<Config::Values::CIntValue>("plugin:hyprbars:bar_padding", "Padding of the bar", 7);
   state->config.barButtonPadding =
       makeShared<Config::Values::CIntValue>("plugin:hyprbars:bar_button_padding", "Padding of the bar buttons", 5);
-  state->config.buttonRounding =
-      makeShared<Config::Values::CIntValue>("plugin:hyprbars:button_rounding", "Button corner radius. -1 preserves the upstream circular style", -1);
+  state->config.buttonRounding = makeShared<Config::Values::CIntValue>(
+      "plugin:hyprbars:button_rounding", "Set the rounding of buttons. -1 means full rounding (circle)", OMARCHY_DEFAULT_BUTTON_ROUNDING);
+  state->config.trafficLightButtons = makeShared<Config::Values::CBoolValue>(
+      "plugin:hyprbars:traffic_light_buttons", "Whether to draw non-imaged buttons as smooth Cairo traffic-light circles", OMARCHY_DEFAULT_TRAFFIC_LIGHT_BUTTONS);
   state->config.buttonBorderSize =
       makeShared<Config::Values::CIntValue>("plugin:hyprbars:button_border_size", "Width of the button border", 0);
   state->config.buttonBorderColor =
       makeShared<Config::Values::CColorValue>("plugin:hyprbars:button_border_color", "Color of the button border", 0x00000000);
+  state->config.inactiveTitleOpacity = makeShared<Config::Values::CFloatValue>(
+      "plugin:hyprbars:inactive_title_opacity", "Opacity multiplier for the title and app icon on unfocused windows (0.0 to 1.0)",
+      OMARCHY_DEFAULT_INACTIVE_TITLE_OPACITY, Config::Values::SFloatValueOptions{.min = 0.0F, .max = 1.0F});
   state->config.enabled = makeShared<Config::Values::CBoolValue>("plugin:hyprbars:enabled", "Whether bars are enabled", false);
   state->config.iconOnHover =
       makeShared<Config::Values::CBoolValue>("plugin:hyprbars:icon_on_hover", "Whether to use an icon on hover of the buttons", false);
@@ -347,8 +356,10 @@ static PLUGIN_DESCRIPTION_INFO initializeOmarchyFloating(HANDLE handle) {
       state->config.barPadding,
       state->config.barButtonPadding,
       state->config.buttonRounding,
+      state->config.trafficLightButtons,
       state->config.buttonBorderSize,
       state->config.buttonBorderColor,
+      state->config.inactiveTitleOpacity,
       state->config.enabled,
       state->config.workspaceTag,
       state->config.iconOnHover,

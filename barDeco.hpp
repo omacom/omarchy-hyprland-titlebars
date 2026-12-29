@@ -139,6 +139,7 @@ private:
 
   SButtonLayout buttonLayout();
   int buttonAt(const SButtonLayout &layout, const Vector2D &coords);
+  std::vector<bool> trafficHoveredButtons(const SButtonLayout &layout, bool focused, unsigned int hoverState, float scale);
   bool doButtonPress(const Vector2D &coords);
 
   CBox assignedBoxGlobal();
@@ -161,6 +162,8 @@ private:
 
   // store hover state for buttons as a bitfield
   unsigned int m_iButtonHoverState = 0;
+  // per-button hover state for contiguous traffic-light runs
+  std::vector<bool> m_trafficButtonHovered;
 
   // for dynamic updates
   int m_iLastHeight = 0;

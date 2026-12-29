@@ -7,6 +7,7 @@
 #include <hyprland/src/render/Texture.hpp>
 #include <hyprland/src/helpers/signal/Signal.hpp>
 #include <hyprland/src/config/values/types/BoolValue.hpp>
+#include <hyprland/src/config/values/types/FloatValue.hpp>
 #include <hyprland/src/config/values/types/IntValue.hpp>
 #include <hyprland/src/config/values/types/StringValue.hpp>
 #include <hyprland/src/config/values/types/ColorValue.hpp>
@@ -53,6 +54,9 @@ struct SOmarchyFloatingGlobalState {
   bool buttonsTouched = false;
   // Images named in the config, by size and path, until the next reload.
   std::map<std::string, SP<Render::ITexture>> images;
+  // Cairo-rendered circular traffic-light faces, keyed by size/scale/colors,
+  // until the next reload.
+  std::map<std::string, SP<Render::ITexture>> trafficLightTextures;
   std::map<std::string, SOmarchyFloatingFrameTextures> frameTextures;
   // Whether each frame image loads.
   std::map<std::string, bool> frameImages;
@@ -76,7 +80,8 @@ struct SOmarchyFloatingGlobalState {
     SP<Config::Values::CIntValue> barButtonPadding;
     SP<Config::Values::CIntValue> buttonRounding;
     SP<Config::Values::CIntValue> buttonBorderSize;
-    SP<Config::Values::CBoolValue> barBlur, barTitleEnabled, barAppIcon, barPartOfWindow, barPrecedenceOverBorder, enabled, iconOnHover;
+    SP<Config::Values::CFloatValue> inactiveTitleOpacity;
+    SP<Config::Values::CBoolValue> barBlur, barTitleEnabled, barAppIcon, barPartOfWindow, barPrecedenceOverBorder, enabled, iconOnHover, trafficLightButtons;
     SP<Config::Values::CStringValue> barTextFont, barTextAlign, barButtonsAlignment, onDoubleClick, workspaceTag, barImage, barImageInactive, frameImage, frameImageInactive;
     SP<Config::Values::CIntValue> frameSize, frameSlice, frameRepeat;
   } config;
