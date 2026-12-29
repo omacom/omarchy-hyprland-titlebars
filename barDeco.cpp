@@ -815,6 +815,10 @@ void COmarchyFloatingHyprBar::renderBarButtons(Render::CRenderContext &ctx, CBox
     const auto scaledButtonSize = button.size * scale;
     const bool HOVERED = i < 32 && (m_iButtonHoverState & (1u << i));
 
+    // On a glassy bar a button's face, or its border, would be a solid square on
+    // the glass, so only its symbol and the hover highlight are drawn.
+    const bool GLASSY = glassy();
+
     CBox buttonBox = {barBox->x + LAYOUT.visible[i].x(barBox->w, scale), barBox->y + (barBox->h - scaledButtonSize) / 2.0, scaledButtonSize, scaledButtonSize};
     buttonBox.round();
 
@@ -836,14 +840,14 @@ void COmarchyFloatingHyprBar::renderBarButtons(Render::CRenderContext &ctx, CBox
 
     if (IMAGE.texture)
       g_pHyprOpenGL->renderTexture(ctx, IMAGE.texture, buttonBox, {.a = a});
-    else if (borderSize > 0) {
+    else if (!GLASSY && borderSize > 0) {
       auto borderColor = configColor(BUTTONBORDERCOLOR);
       borderColor.a *= a;
       g_pHyprOpenGL->renderRect(ctx, buttonBox, borderColor, {.round = rounding});
       auto face = buttonBox.copy().expand(-borderSize);
       if (face.w > 0 && face.h > 0)
         g_pHyprOpenGL->renderRect(ctx, face, color, {.round = std::max(0, rounding - borderSize)});
-    } else
+    } else if (!GLASSY)
       g_pHyprOpenGL->renderRect(ctx, buttonBox, color, {.round = rounding});
 
     // A hovered button lifts its face in its own icon color, which follows any theme.
@@ -1005,9 +1009,14 @@ void COmarchyFloatingHyprBar::renderPass(Render::CRenderContext &ctx, PHLMONITOR
 
   CHyprColor color = m_cRealBarColor->value();
 
+  // A translucent window gets a bar of frosted glass to match its body.
+  const bool GLASSY = glassy();
+  if (GLASSY)
+    color.a *= std::clamp(g_pOmarchyFloatingGlobalState->config.glassOpacity->value(), 0.F, 1.F);
+
   color.a *= a;
   const bool FOCUSED = PWINDOW == Desktop::focusState()->window();
-  const bool SHOULDBLUR = ENABLEBLUR && *PENABLEBLURGLOBAL && !ctx.m_renderingSnapshot && color.a < 1.F;
+  const bool SHOULDBLUR = (ENABLEBLUR || GLASSY) && *PENABLEBLURGLOBAL && !ctx.m_renderingSnapshot && color.a < 1.F;
 
   if (HEIGHT < 1) {
     if (m_iLastHeight != HEIGHT) {
@@ -1323,6 +1332,14 @@ CBox COmarchyFloatingHyprBar::assignedBoxGlobal() {
 }
 
 PHLWINDOW COmarchyFloatingHyprBar::getOwner() { return m_pWindow.lock(); }
+
+// Whether the window is one Omarchy makes see-through (glass_tag), whose bar is
+// drawn as frosted glass instead of a solid color.
+bool COmarchyFloatingHyprBar::glassy() {
+  const auto PWINDOW = m_pWindow.lock();
+  const auto tag = g_pOmarchyFloatingGlobalState->config.glassTag->value();
+  return PWINDOW && !tag.empty() && PWINDOW->m_ruleApplicator->m_tagKeeper.isTagged(tag);
+}
 
 void COmarchyFloatingHyprBar::updateRules() {
   const auto PWINDOW = m_pWindow.lock();
