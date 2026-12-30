@@ -52,6 +52,16 @@ with tempfile.TemporaryDirectory(prefix='oht-') as scratch:
   shift_buttons = scratch / 'shift_buttons'
   drags = scratch / 'drags'
   drag_log = scratch / 'drag-events.log'
+  images = scratch / 'images'
+  # The bar's image is red over blue, and narrower than any window, so it
+  # reaches both ends of the bar only when stretched.
+  def flat_svg(name, fill):
+    (scratch / f'{name}.svg').write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="{fill}"/></svg>')
+  for name, top, bottom in [('bar', '#ff0000', '#0000ff'), ('bar-inactive', '#800000', '#000080')]:
+    (scratch / f'{name}.svg').write_text(
+      f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 30"><rect width="100" height="15" fill="{top}"/><rect y="15" width="100" height="15" fill="{bottom}"/></svg>')
+  for name, fill in [('close', '#00ff00'), ('close-inactive', '#008000'), ('other', '#ffff00'), ('other-hover', '#ff00ff')]:
+    flat_svg(name, fill)
   data = scratch / 'data'
   (data / 'applications').mkdir(parents=True)
   (data / 'icons' / 'hicolor' / 'scalable' / 'apps').mkdir(parents=True)
@@ -73,6 +83,8 @@ local no_title = io.open("NO_TITLE", "r")
 if no_title then no_title:close() end
 local shift_buttons = io.open("SHIFT_BUTTONS", "r")
 if shift_buttons then shift_buttons:close() end
+local images = io.open("IMAGES", "r")
+if images then images:close() end
 if hl.plugin and hl.plugin.hyprbars and not unconfigured then
   hl.config({ plugin = { hyprbars = {
     enabled = true, bar_title_enabled = no_title == nil, bar_app_icon = icons ~= nil, bar_height = 30, bar_color = "rgb(24283b)", bar_color_inactive = "rgb(1a1b26)", col = { text = "rgb(c0caf5)" },
@@ -102,14 +114,18 @@ if hl.plugin and hl.plugin.hyprbars and not unconfigured then
     hl.on("hyprbars.drag_end", note("end"))
     hl.bind("mouse:273", hl.dsp.window.drag(), { mouse = true })
   end
-  if shift_buttons then
+  if images then
+    hl.config({ plugin = { hyprbars = { bar_image = "SCRATCH/bar.svg", bar_image_inactive = "SCRATCH/bar-inactive.svg", bar_text_plate = "rgb(00ffff)", bar_text_plate_padding = 4, col = { text_inactive = "rgb(ff00ff)" } } } })
+    hl.plugin.hyprbars.add_button({ bg_color = "rgb(ffffff)", fg_color = "rgb(000000)", size = 18, icon = "o", image = "SCRATCH/other.svg", image_hover = "SCRATCH/other-hover.svg", action = "true" })
+    hl.plugin.hyprbars.add_button({ bg_color = "rgb(ffffff)", fg_color = "rgb(000000)", size = 18, icon = "×", align = "left", image = "SCRATCH/close.svg", image_inactive = "SCRATCH/close-inactive.svg", action = [[hyprctl dispatch 'hl.dsp.window.close({ window = "address:%WINDOW%" })']] })
+  elseif shift_buttons then
     hl.plugin.hyprbars.add_button({ bg_color = "rgb(ff0000)", fg_color = "rgb(000000)", size = 20, icon = "", action = "true" })
     hl.plugin.hyprbars.add_button({ bg_color = "rgb(0000ff)", fg_color = "rgb(00ff00)", size = 20, icon = "-", shape = "minimize", action = "true" })
   else
     hl.plugin.hyprbars.add_button({ bg_color = "rgb(f7768e)", fg_color = "rgb(1a1b26)", size = 18, icon = "×", action = [[hyprctl dispatch 'hl.dsp.window.close({ window = "address:%WINDOW%" })']] })
   end
 end
-'''.replace('UNCONFIGURED', str(unconfigured)).replace('FOLLOWS', str(follows)).replace('ICONS', str(icons)).replace('NO_TITLE', str(no_title)).replace('SHIFT_BUTTONS', str(shift_buttons)).replace('DRAGS', str(drags)).replace('DRAG_LOG', str(drag_log)))
+'''.replace('UNCONFIGURED', str(unconfigured)).replace('FOLLOWS', str(follows)).replace('ICONS', str(icons)).replace('NO_TITLE', str(no_title)).replace('SHIFT_BUTTONS', str(shift_buttons)).replace('IMAGES', str(images)).replace('SCRATCH', str(scratch)).replace('DRAGS', str(drags)).replace('DRAG_LOG', str(drag_log)))
   parent_instances = json.loads(subprocess.check_output(['hyprctl', 'instances', '-j'], text=True))
   if len(parent_instances) != 1:
     raise RuntimeError('Verification expects exactly one parent compositor')
@@ -725,6 +741,203 @@ end
     ctl('reload')
     time.sleep(.2)
     print('PASS: triple-click, button hitboxes, icon alignment, and bar_blur stencil cutout hold', flush=True)
+
+    # Images stand in for the bar's color and a button's face and icon, follow
+    # focus and hover, and a button on the other side is hit where it is drawn.
+    images.touch()
+    ctl('reload')
+    time.sleep(.25)
+    assert not ctl('configerrors').strip(), ctl('configerrors')
+    kept = client()['address']
+    ctl('dispatch', f'hl.dsp.window.move({{ x = 40, y = 60, window = "address:{kept}" }})')
+    imaged = spawn_client(['foot', '--app-id=omarchy-titlebars-images', '--title=Images', 'sleep', '60'])
+    doomed = wait_for(lambda: [w for w in clients() if w['address'] != kept], 'Image test client did not map')[0]['address']
+    ctl('dispatch', f'hl.dsp.window.move({{ x = 660, y = 380, window = "address:{doomed}" }})')
+    ctl('dispatch', f'hl.dsp.focus({{ window = "address:{kept}" }})')
+    pointer(['move 640 780', 'wait 100'])
+    time.sleep(.25)
+
+    def bar_probe(address, x, y):
+      window = next(w for w in clients() if w['address'] == address)
+      return pixel(window['at'][0] + (x if x >= 0 else window['size'][0] + x), window['at'][1] - 30 + y)
+
+    def expect(address, spots):
+      for x, y, color in spots:
+        got = bar_probe(address, x, y)
+        assert got == color, f'bar pixel {x},{y}: expected {color}, got {got}'
+
+    # Both ends of the bar, the left button, the right one, and the title's
+    # plate, which starts 4 pixels before the title: 7 of bar padding, then the
+    # left button with 5 on either side.
+    expect(kept, [(2, 4, (255, 0, 0)), (-3, 4, (255, 0, 0)), (2, 26, (0, 0, 255)), (-3, 26, (0, 0, 255)),
+                  (16, 15, (0, 255, 0)), (-16, 15, (255, 255, 0)), (33, 15, (0, 255, 255)), (28, 10, (255, 0, 0))])
+    expect(doomed, [(2, 4, (128, 0, 0)), (-3, 26, (0, 0, 128)), (16, 15, (0, 128, 0)), (-16, 15, (255, 255, 0))])
+    # Only an unfocused title is magenta; its plate and the focused color are both high in green.
+    def magenta_title(address):
+      window = next(w for w in clients() if w['address'] == address)
+      rgb = capture_ppm(window['at'][0] + 33, window['at'][1] - 24, 60, 18)
+      return any(rgb[i] > 200 and rgb[i + 1] < 80 and rgb[i + 2] > 200 for i in range(0, len(rgb) - 2, 3))
+
+    assert magenta_title(doomed), 'col.text_inactive did not color the title of the window without focus'
+    assert not magenta_title(kept), 'col.text_inactive colored the title of the focused window'
+    capture('images')
+    ctl('dispatch', f'hl.dsp.focus({{ window = "address:{doomed}" }})')
+    time.sleep(.25)
+    expect(kept, [(2, 4, (128, 0, 0)), (16, 15, (0, 128, 0))])
+    expect(doomed, [(2, 4, (255, 0, 0)), (16, 15, (0, 255, 0))])
+    assert magenta_title(kept) and not magenta_title(doomed), 'The title color did not follow focus'
+
+    window = next(w for w in clients() if w['address'] == kept)
+    pointer([f'move {window["at"][0] + window["size"][0] - 16} {window["at"][1] - 15}', 'wait 150'])
+    expect(kept, [(-16, 15, (255, 0, 255))])
+    pointer(['move 640 780', 'wait 100'])
+    expect(kept, [(-16, 15, (255, 255, 0))])
+
+    # An image that won't load leaves the drawing there would be without it.
+    ctl('eval', f'hl.config({{ plugin = {{ hyprbars = {{ bar_image = "{scratch}/missing.svg", bar_image_inactive = "" }} }} }})')
+    ctl('eval', f'hl.plugin.hyprbars.add_button({{ bg_color = "rgb(ff8000)", fg_color = "rgb(000000)", size = 18, icon = "", image = "{scratch}/missing.svg", action = "true" }})')
+    ctl('dispatch', f'hl.dsp.focus({{ window = "address:{kept}" }})')
+    time.sleep(.25)
+    expect(kept, [(2, 4, (0x24, 0x28, 0x3b)), (-39, 15, (255, 128, 0))])
+    for bad in ('align = "middle"', 'image = 5'):
+      res = subprocess.run(
+        ['hyprctl', 'eval', f'hl.plugin.hyprbars.add_button({{ bg_color = "rgb(ff0000)", fg_color = "rgb(ffffff)", size = 18, icon = "x", action = "true", {bad} }})'],
+        env=env, capture_output=True, text=True, timeout=5,
+      )
+      assert res.returncode != 0, f'add_button accepted {bad}: {res.stdout!r}'
+    ctl('eval', f'hl.config({{ decoration = {{ rounding = 10 }}, plugin = {{ hyprbars = {{ bar_image = "{scratch}/bar.svg" }} }} }})')
+    time.sleep(.25)
+    capture('images-rounded')
+    # With no border between them, the window's corners run square up to the
+    # bar, in its own color and as solid as the rest of it.
+    for opacity in 1, .5:
+        ctl('eval', f'hl.config({{ general = {{ border_size = 0 }}, decoration = {{ active_opacity = {opacity}, shadow = {{ enabled = false }} }} }})')
+        time.sleep(.5)
+        corner, inside = bar_probe(kept, 1, 31), bar_probe(kept, 60, 45)
+        assert all(abs(c - i) <= 3 for c, i in zip(corner, inside)), f'the bar showed behind the window corner at opacity {opacity}: {corner}, not {inside}'
+    ctl('eval', 'hl.config({ general = { border_size = 2 }, decoration = { active_opacity = 1, shadow = { enabled = true } } })')
+    # Of a see-through window, the image is as solid as the window is, with no
+    # bar color showing through it.
+    ctl('eval', 'hl.config({ decoration = { rounding = 0, active_opacity = 0.5 }, plugin = { hyprbars = { bar_color = "rgb(ffffff)" } } })')
+    time.sleep(.25)
+    got, behind = bar_probe(kept, 2, 4), pixel(5, 5)
+    want = [(c + b) / 2 for c, b in zip((255, 0, 0), behind)]
+    assert all(abs(g - w) <= 12 for g, w in zip(got, want)), f'bar image at half opacity over {behind}: expected about {want}, got {got}'
+    ctl('reload')
+    time.sleep(.25)
+
+    # Pressed on the window without focus: it closes, and the focused one stays.
+    ctl('dispatch', f'hl.dsp.focus({{ window = "address:{kept}" }})')
+    window = next(w for w in clients() if w['address'] == doomed)
+    pointer([f'move {window["at"][0] + 16} {window["at"][1] - 15}', 'wait 450', 'down', 'wait 50', 'up'])
+    wait_for(lambda: [w['address'] for w in clients()] == [kept], 'Left image button did not close the window it was pressed on')
+    stop_client(imaged)
+    images.unlink()
+    ctl('reload')
+    ctl('dispatch', 'hl.dsp.window.center()')
+    time.sleep(.2)
+    print('PASS: bar and button images draw, follow focus and hover, fall back when missing, and a left-aligned one closes its own window', flush=True)
+
+    # A frame wraps the window and its bar. Its image is 48 pixels cut 12 in:
+    # red corners, and edges that turn from green to blue halfway along, so a
+    # whole number of repeats starts green and ends blue. Unfocused, it is gray.
+    (scratch / 'frame.svg').write_text(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="#ff0000"/>'
+      '<path d="M12 0h12v48h-12zM0 12h48v12h-48z" fill="#00ff00"/><path d="M24 0h12v48h-12zM0 24h48v12h-48z" fill="#0000ff"/>'
+      '<path d="M0 0h12v12h-12zM36 0h12v12h-12zM0 36h12v12h-12zM36 36h12v12h-12z" fill="#ff0000"/></svg>')
+    (scratch / 'frame-inactive.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><rect width="48" height="48" fill="#808080"/></svg>')
+    kept = client()['address']
+    def by_address(address):
+      return next(w for w in clients() if w['address'] == address)
+    def frame_probe(address, corner_x, corner_y):
+      window = by_address(address)
+      left, top = window['at'][0] - 12, window['at'][1] - 30 - 12
+      width, height = window['size'][0] + 24, window['size'][1] + 30 + 24
+      return pixel(left + (corner_x if corner_x >= 0 else width + corner_x), top + (corner_y if corner_y >= 0 else height + corner_y))
+    def frame_config(image, more=''):
+      ctl('eval', f'hl.config({{ general = {{ border_size = 0 }}, plugin = {{ hyprbars = {{ frame_image = "{image}", frame_image_inactive = "{scratch}/frame-inactive.svg", frame_size = 12, frame_slice = 12, frame_repeat = 24 }} }} {more} }})')
+      time.sleep(.25)
+    def maximized_top():
+      ctl('dispatch', 'hl.dsp.window.fullscreen({ mode = "maximized", action = "set" })')
+      wait_for(lambda: client()['fullscreen'] == 1, 'Window did not maximize')
+      time.sleep(.15)
+      top = client()['at'][1]
+      ctl('dispatch', 'hl.dsp.window.fullscreen({ mode = "maximized", action = "unset" })')
+      time.sleep(.15)
+      return top
+    ctl('eval', 'hl.config({ general = { border_size = 0 } })')
+    bare = maximized_top()
+    frame_config(scratch / 'frame.svg')
+    assert maximized_top() == bare + 12, 'The frame did not make room for itself'
+    RED, GREEN, BLUE = (255, 0, 0), (0, 255, 0), (0, 0, 255)
+    for x, y, color in [(2, 2, RED), (-3, 2, RED), (2, -3, RED), (-3, -3, RED), (15, 5, GREEN), (-16, 5, BLUE), (15, -6, GREEN), (-16, -6, BLUE),
+                        (5, 15, GREEN), (5, -16, BLUE), (-6, 15, GREEN), (-6, -16, BLUE)]:
+      got = frame_probe(kept, x, y)
+      assert got == color, f'frame pixel {x},{y}: expected {color}, got {got}'
+    capture('frame')
+    # Rounded, its outside corner is open and its inside one is filled.
+    outside = frame_probe(kept, 0, 0)
+    frame_config(scratch / 'frame.svg', ', decoration = { rounding = 16 }')
+    assert frame_probe(kept, 0, 0) != RED and outside == RED, 'The frame did not round with its window'
+    assert frame_probe(kept, 15, 15) in (GREEN, RED, BLUE), f'The curve inside the frame is open: {frame_probe(kept, 15, 15)}'
+    capture('frame-rounded')
+    frame_config(scratch / 'frame.svg', ', decoration = { rounding = 0 }')
+
+    # A change on its own shows without a reload.
+    assert frame_probe(kept, 10, 2) == RED
+    ctl('eval', 'hl.config({ plugin = { hyprbars = { frame_repeat = 12 } } })')
+    time.sleep(.25)
+    assert frame_probe(kept, 10, 2) == GREEN, 'A live frame_repeat kept the old frame'
+    ctl('eval', 'hl.config({ plugin = { hyprbars = { frame_size = 24, frame_repeat = 24 } } })')
+    time.sleep(.25)
+    window = by_address(kept)
+    assert pixel(window['at'][0] - 22, window['at'][1] - 30 - 22) == RED, 'A live frame_size kept the old frame'
+    frame_config(scratch / 'frame.svg')
+
+    # A press on a frame goes to its own window, not to one behind it.
+    ctl('dispatch', f'hl.dsp.window.move({{ x = 100, y = 120, window = "address:{kept}" }})')
+    behind = spawn_client(['foot', '--app-id=omarchy-titlebars-frames', '--title=Behind', 'sleep', '60'])
+    other = wait_for(lambda: [w for w in clients() if w['address'] != kept], 'Frame test client did not map')[0]['address']
+    ctl('dispatch', f'hl.dsp.window.move({{ x = 300, y = 200, window = "address:{other}" }})')
+    ctl('dispatch', f'hl.dsp.window.alter_zorder({{ mode = "top", window = "address:{kept}" }})')
+    ctl('dispatch', f'hl.dsp.focus({{ window = "address:{other}" }})')
+    time.sleep(.25)
+    assert frame_probe(kept, 2, 2) == (128, 128, 128), 'The unfocused frame did not change'
+    ctl('dispatch', f'hl.dsp.window.alter_zorder({{ mode = "top", window = "address:{kept}" }})')
+    window = by_address(kept)
+    pointer([f'move {window["at"][0] + window["size"][0] + 10} {window["at"][1] + 200}', 'wait 150', 'down', 'wait 50', 'up', 'wait 100'])
+    assert json.loads(ctl('activewindow', '-j'))['address'] == kept, 'A press on the frame went to the window behind it'
+    stop_client(behind)
+    wait_for(lambda: len(clients()) == 1, 'Frame test client did not unmap')
+
+    # No room is made for an image that can't be drawn, or against the rule.
+    # The last is a PNG that says it is 20000 pixels a side.
+    (scratch / 'broken.svg').write_text('<svg width="48" height="48"')
+    (scratch / 'huge.png').write_bytes(b'\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\x4e\x20\0\0\x4e\x20\x08\x02\0\0\0')
+    for bad in (scratch / 'missing.svg', scratch, '/dev/zero', config, scratch / 'broken.svg', scratch / 'huge.png'):
+      frame_config(bad)
+      assert compositor.poll() is None and maximized_top() == bare, f'{bad} left room for a frame'
+    for values in ('frame_slice = 0', 'frame_repeat = 0', 'frame_repeat = 4000', 'frame_size = -4'):
+      frame_config(scratch / 'frame.svg')
+      ctl('eval', f'hl.config({{ plugin = {{ hyprbars = {{ {values} }} }} }})')
+      time.sleep(.25)
+      assert compositor.poll() is None and maximized_top() == bare, f'{values} left room for a frame'
+    frame_config(scratch / 'frame.svg')
+    ctl('eval', 'hl.window_rule({ name = "test-undecorated", match = { class = ".*" }, decorate = false })')
+    time.sleep(.25)
+    undecorated = maximized_top()
+    ctl('eval', 'hl.config({ plugin = { hyprbars = { frame_image = "" } } })')
+    time.sleep(.25)
+    assert maximized_top() == undecorated, 'An undecorated window left room for a frame'
+    ctl('eval', 'hl.window_rule({ name = "test-undecorated", match = { class = ".*" }, decorate = true })')
+    frame_config(scratch / 'frame.svg')
+    ctl('eval', 'hl.window_rule({ name = "test-no-frame", match = { class = ".*" }, ["hyprbars:no_frame"] = true })')
+    time.sleep(.25)
+    assert maximized_top() == bare, 'no_frame left room for a frame'
+    ctl('reload')
+    ctl('dispatch', 'hl.dsp.window.center()')
+    time.sleep(.2)
+    print('PASS: frames repeat, round, follow focus, take their own presses, and leave no room when they cannot draw', flush=True)
 
     # Make dispatch deliberately slow, then focus another window after clicking.
     # Both double-click and button actions must keep the decoration owner.

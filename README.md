@@ -71,6 +71,53 @@ hl.plugin.hyprbars.add_button({
 
 The shapes share one frame, half the button's size, and one stroke, a twentieth of it, laid out in whole physical pixels at every monitor scale. `tile` is the `maximize` square split into a master pane and a stack of two. `icon` stays required: it is what a shape this build doesn't know falls back to, and what an older build shows.
 
+## Images
+
+The bar and its buttons can be drawn from image files, for looks a color and a glyph can't reach. Everything here is off until set. Paths are absolute, to an SVG or a PNG, and a file that is missing or won't load leaves what would be drawn without it.
+
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `bar_image` | empty | Drawn over `bar_color`, at the bar's height in physical pixels and stretched across its whole width. Use a design that is the same all the way along: stripes, a vertical gradient, a bevel. |
+| `bar_image_inactive` | empty | The same for a window without focus; empty uses `bar_image`. |
+| `bar_text_plate` | transparent | Color behind the title, and the app's icon with it, as tall as the title's text, so it reads over a patterned bar. |
+| `bar_text_plate_padding` | 0 | How far that plate reaches past the title on each side. |
+| `col.text_inactive` | transparent | Title color of a window without focus; transparent uses `col.text`. In Lua, `col = { text_inactive = "rgb(808080)" }`. |
+
+A button takes `image`, `image_inactive` and `image_hover`, drawn at its `size` in place of its face and its icon. The last two fall back to `image`, and a button with an `image_hover` skips the hover highlight. `align` puts a button on the `"left"` or `"right"` whatever `bar_buttons_alignment` says, so one bar can have buttons on both sides; each side fills inward in the order its buttons were added.
+
+```lua
+hl.plugin.hyprbars.add_button({
+  bg_color = "rgb(c0c0c0)", fg_color = "rgb(000000)", size = 16, icon = "×", shape = "close", align = "left",
+  image = "/path/to/close.svg", image_inactive = "/path/to/close-inactive.svg", image_hover = "/path/to/close-hover.svg",
+  action = [[hyprctl dispatch 'hl.dsp.window.close({ window = "address:%WINDOW%" })']],
+})
+```
+
+Images are kept until the config reloads, which reads the files again.
+
+## Window frames
+
+A frame goes around the window and its titlebar, drawn from one square image cut in nine as CSS's `border-image` is: the corners stay as they are and the edges repeat between them, a whole number of times. Every window gets one, tiled or floating, whether or not titlebars are enabled. Without an image there is no frame.
+
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `frame_image` | empty | An SVG or a PNG. One that can't be drawn leaves no frame and no room for it. |
+| `frame_image_inactive` | empty | The same for a window without focus; empty uses `frame_image`. |
+| `frame_size` | 12 | Width of the frame, up to 128. |
+| `frame_slice` | 12 | Side of the image's corners, in its own pixels. |
+| `frame_repeat` | 12 | Length of what repeats between the corners, in its own pixels. The image is square, so its side is this and two corners, at most 1024. |
+
+```lua
+hl.config({
+  general = { border_size = 0, extend_border_grab_area = 16 },
+  plugin = { hyprbars = { frame_image = "/path/to/knit.svg", frame_size = 15, frame_slice = 20, frame_repeat = 24 } },
+})
+```
+
+The frame rounds with the window, so draw the image with square corners. Inside a rounded corner the image's middle shows, so fill it in. Hyprland's own border still draws between the window and the frame unless `border_size` is 0, and windows resize from as much of the frame as `extend_border_grab_area` covers.
+
+The `hyprbars:no_frame` window rule leaves a window without one.
+
 ## Button hover
 
 A button under the pointer is highlighted in its own icon color at low opacity, so the effect follows any theme without a setting of its own.
