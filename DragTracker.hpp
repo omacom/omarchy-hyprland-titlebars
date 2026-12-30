@@ -11,7 +11,8 @@
 //                         window was picked up, as its `at`. Hyprland has
 //                         moved it by this motion already, so that is where it
 //                         lay before, or where a restore (below) put it.
-//   hyprbars.drag_move    each motion after
+//   hyprbars.drag_move    each motion after, with the same (from_x, from_y):
+//                         Lua's own drag state goes at a config reload.
 //   hyprbars.drag_end     as Hyprland's own handling of the drop ends: the window
 //                         lies where it was dropped, tiled or grouped if the
 //                         drop did that. Also when the window closes (still

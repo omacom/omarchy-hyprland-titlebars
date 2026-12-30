@@ -38,6 +38,9 @@ namespace {
     // where it is dropped.
     bool tiled  = false;
     bool active = false;
+    // Where the window was picked up, sent with every motion as well: Lua
+    // loses its own drag state at a config reload.
+    Vector2D from;
   } drag;
 
   // Where the window of a drag not yet reported lies, taken ahead of each
@@ -51,8 +54,8 @@ namespace {
     return g_pInputManager ? g_pInputManager->getMouseCoordsInternal() : Vector2D{};
   }
 
-  // Lua gets nil for a window that is gone. drag_start also says where the
-  // window was picked up.
+  // Lua gets nil for a window that is gone. drag_start and drag_move also say
+  // where the window was picked up.
   void emit(const SP<CCustomEvent>& event, const PHLWINDOWREF& window, const Vector2D& at, const std::optional<Vector2D>& from = std::nullopt) {
     if (!event)
       return;
@@ -143,7 +146,7 @@ namespace {
 
     const auto at = cursor();
     if (drag.active && drag.target.lock() == target) {
-      emit(dragMove, window, at);
+      emit(dragMove, window, at, drag.from);
       return;
     }
     finish(at); // a new drag without an end for the last: never leave one open
@@ -161,6 +164,7 @@ namespace {
     drag.target = target;
     drag.window = window;
     drag.tiled  = TILED;
+    drag.from   = from;
     drag.active = true;
     emit(dragStart, window, at, from);
   }
@@ -235,11 +239,11 @@ namespace {
 
 void initOmarchyFloatingDragTracker() {
   const std::vector<CCustomEvent::eType> ARGS = {CCustomEvent::TYPE_WINDOW, CCustomEvent::TYPE_DOUBLE, CCustomEvent::TYPE_DOUBLE, CCustomEvent::TYPE_BOOL};
-  // drag_start has two more: where the window was picked up.
+  // drag_start and drag_move have two more: where the window was picked up.
   auto startArgs = ARGS;
   startArgs.insert(startArgs.end(), {CCustomEvent::TYPE_DOUBLE, CCustomEvent::TYPE_DOUBLE});
   dragStart = makeShared<CCustomEvent>("hyprbars.drag_start", startArgs);
-  dragMove  = makeShared<CCustomEvent>("hyprbars.drag_move", ARGS);
+  dragMove  = makeShared<CCustomEvent>("hyprbars.drag_move", startArgs);
   dragEnd   = makeShared<CCustomEvent>("hyprbars.drag_end", ARGS);
   for (const auto& event : {dragStart, dragMove, dragEnd}) {
     if (!HyprlandAPI::addEvent(OMARCHY_FLOATING_PHANDLE, event)) {

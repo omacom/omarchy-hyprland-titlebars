@@ -141,13 +141,13 @@ Omarchy's window snapping is written in Lua, and Hyprland tells Lua nothing abou
 
 ```lua
 hl.on("hyprbars.drag_start", function(window, x, y, tiled, from_x, from_y) end) -- the first motion, not a plain click
-hl.on("hyprbars.drag_move", function(window, x, y, tiled) end)                  -- every motion after
+hl.on("hyprbars.drag_move", function(window, x, y, tiled, from_x, from_y) end)  -- every motion after
 hl.on("hyprbars.drag_end", function(window, x, y, tiled) end)                   -- as Hyprland finishes the drop
 ```
 
 `x` and `y` are the pointer in layout coordinates. `tiled` is true for a tiled window, which Hyprland floats only while it is dragged.
 
-`from_x` and `from_y` are where the window was picked up, as its `at`. By `drag_start` Hyprland has already moved the window by that first motion, so `window.at` is a step further on.
+`from_x` and `from_y` are where the window was picked up, as its `at`, the same in every `drag_move` of that drag, so a handler that lost its state at a config reload still knows. By `drag_start` Hyprland has already moved the window by that first motion, so `window.at` is a step further on.
 
 `drag_end` comes as Hyprland's own handling of the drop ends, with the window where it was dropped, tiled or grouped if the drop did that. Its handler still runs inside the drop: it can move and resize the window, but a window maximized from there later unmaximizes to the maximized size, so defer that with a timer. Every `drag_start` gets exactly one `drag_end`, also when the window closes or the plugin is unloaded in the middle of the drag. A closing window is still passed, on its way out; one that is already gone is `nil`.
 

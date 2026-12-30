@@ -536,6 +536,8 @@ end
       events = ended()
       kinds = [event[0] for event in events]
       assert kinds[0] == 'start' and kinds.count('start') == 1 and kinds.count('end') == 1 and 'move' in kinds, kinds
+      # Every motion says where the drag began, as drag_start did.
+      assert all(event[5:7] == events[0][5:7] for event in events if event[0] == 'move'), events
       return events, result
 
     # Where drag_start says the window was picked up.
