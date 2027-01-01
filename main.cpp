@@ -45,6 +45,11 @@ static void onNewWindow(PHLWINDOW window) {
   if (!g_pOmarchyFloatingGlobalState)
     return;
 
+  // X11 menus and tooltips position themselves. A titlebar above a dropdown
+  // would intercept clicks on the control that opened it.
+  if (window->backend().isX11() && window->backend().traits().overrideRedirect)
+    return;
+
   if (std::ranges::any_of(window->presentation().decorations(), [](const auto &d) { return d->getDisplayName() == "Hyprbar"; }))
     return;
 
