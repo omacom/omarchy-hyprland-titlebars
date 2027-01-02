@@ -538,6 +538,17 @@ end
     ]
     btn0_left = window['size'][0] - 7 - 20
     assert green_xs and max(green_xs) < btn0_left, f'button 1 icon shifted onto button 0: green_xs=[{min(green_xs) if green_xs else -1}..{max(green_xs) if green_xs else -1}], btn0_left={btn0_left}'
+
+    # At 1.3x the texture rounds 15 * 1.3f to 20 pixels. Promoting the size
+    # to double before multiplying would give the face only 19.
+    ctl('eval', 'hl.monitor({ output = "", mode = "1300x780@60", position = "0x0", scale = 1.3 })')
+    ctl('eval', 'hl.plugin.hyprbars.add_button({ bg_color = "rgb(ffff00)", fg_color = "rgb(000000)", size = 15, icon = "", action = "true" })')
+    time.sleep(.25)
+    assert json.loads(ctl('monitors', '-j'))[0]['scale'] == 1.3
+    window = client()
+    bar = capture_ppm(window['at'][0], window['at'][1] - 30, window['size'][0], 30)
+    yellow = sum(r > 200 and g > 200 and b < 50 for r, g, b in zip(bar[::3], bar[1::3], bar[2::3]))
+    assert yellow == 20 * 20, f'expected a 20x20 button at 1.3x, got {yellow} yellow pixels'
     shift_buttons.unlink()
     ctl('reload')
     time.sleep(.2)

@@ -809,8 +809,8 @@ static SP<Render::ITexture> drawButtonShape(const std::string &shape, const CHyp
 
 // The face, hover and icon share one whole-pixel square, so a fractional scale
 // never makes a button wider than it is tall or shifts an icon off its face.
-static CBox scaledButtonBox(const CBox *barBox, const double x, const double size, const float scale) {
-  const double SIDE = std::round(size * scale);
+static CBox scaledButtonBox(const CBox *barBox, const double x, const float scaledButtonSize) {
+  const double SIDE = std::round(scaledButtonSize);
   return {std::round(barBox->x + x), std::round(barBox->y + (barBox->h - SIDE) / 2.0), SIDE, SIDE};
 }
 
@@ -828,7 +828,7 @@ void COmarchyFloatingHyprBar::renderBarButtons(Render::CRenderContext &ctx, CBox
     const auto scaledButtonSize = button.size * scale;
     const bool HOVERED = i < 32 && (m_iButtonHoverState & (1u << i));
 
-    CBox buttonBox = scaledButtonBox(barBox, LAYOUT.visible[i].x(barBox->w, scale), button.size, scale);
+    CBox buttonBox = scaledButtonBox(barBox, LAYOUT.visible[i].x(barBox->w, scale), scaledButtonSize);
 
     if (buttonBox.w < 1 || buttonBox.h < 1)
       continue;
@@ -893,7 +893,7 @@ void COmarchyFloatingHyprBar::renderBarButtonsText(Render::CRenderContext &ctx, 
     }
 
     if (!IMAGED && iconTex && iconTex->m_texID != 0) {
-      const CBox box = scaledButtonBox(barBox, LAYOUT.visible[i].x(barBox->w, scale), button.size, scale);
+      const CBox box = scaledButtonBox(barBox, LAYOUT.visible[i].x(barBox->w, scale), scaledButtonSize);
       if (box.w >= 1 && box.h >= 1 && (!ICONONHOVER || m_iButtonHoverState > 0)) {
         CBox pos = {box.x + std::round((box.w - iconTex->m_size.x) / 2.0),
                     box.y + std::round((box.h - iconTex->m_size.y) / 2.0),
