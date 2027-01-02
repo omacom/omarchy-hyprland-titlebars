@@ -733,8 +733,8 @@ struct SButtonImage {
   bool hover = false;
 };
 
-static SButtonImage buttonImage(const SOmarchyFloatingHyprButton &button, const bool focused, const bool hovered, const float scale) {
-  const int PX = std::round(button.size * scale);
+static SButtonImage buttonImage(const SOmarchyFloatingHyprButton &button, const bool focused, const bool hovered, const float scaledButtonSize) {
+  const int PX = std::round(scaledButtonSize);
   if (hovered)
     if (const auto HOVER = configImage(button.imageHover, PX, PX, false))
       return {HOVER, true};
@@ -750,14 +750,14 @@ static SButtonImage buttonImage(const SOmarchyFloatingHyprButton &button, const 
 // baseline or a stroke. Drawn, they all sit in one frame with one stroke, laid
 // out in whole physical pixels: a tenth of the button for the stroke, half of
 // it for the frame.
-static SP<Render::ITexture> drawButtonShape(const std::string &shape, const CHyprColor &color, const float buttonSize, const float scale) {
+static SP<Render::ITexture> drawButtonShape(const std::string &shape, const CHyprColor &color, const float scaledButtonSize) {
   const bool MINIMIZE = shape == "minimize", MAXIMIZE = shape == "maximize", TILE = shape == "tile", CLOSE = shape == "close";
   if (!MINIMIZE && !MAXIMIZE && !TILE && !CLOSE)
     return nullptr;
 
-  const int SIZE   = std::max(1, static_cast<int>(std::round(buttonSize * scale)));
-  const int STROKE = std::max(1, static_cast<int>(std::round(buttonSize * scale / 20.0)));
-  int       frame  = std::max(STROKE * 3, static_cast<int>(std::round(buttonSize * scale / 2.0)));
+  const int SIZE   = std::max(1, static_cast<int>(std::round(scaledButtonSize)));
+  const int STROKE = std::max(1, static_cast<int>(std::round(scaledButtonSize / 20.0)));
+  int       frame  = std::max(STROKE * 3, static_cast<int>(std::round(scaledButtonSize / 2.0)));
   // The lines through the middle only land on whole pixels in a frame as odd
   // or as even as the stroke.
   if ((frame - STROKE) % 2 != 0)
@@ -780,7 +780,7 @@ static SP<Render::ITexture> drawButtonShape(const std::string &shape, const CHyp
     // caps spill faint corners past the cross.
     const double INSET = STROKE * 0.75;
     const double FROM = ORIGIN + INSET, TO = ORIGIN + frame - INSET;
-    const double WIDTH = STROKE == 1 ? std::clamp(buttonSize * scale / 20.0, 1.2, 1.3) : double(STROKE);
+    const double WIDTH = STROKE == 1 ? std::clamp(scaledButtonSize / 20.0, 1.2, 1.3) : double(STROKE);
     cairo_set_antialias(CAIRO, CAIRO_ANTIALIAS_BEST);
     cairo_set_line_width(CAIRO, WIDTH);
     cairo_set_line_cap(CAIRO, CAIRO_LINE_CAP_BUTT);
@@ -830,10 +830,10 @@ void COmarchyFloatingHyprBar::renderBarButtons(Render::CRenderContext &ctx, CBox
 
     CBox buttonBox = scaledButtonBox(barBox, LAYOUT.visible[i].x(barBox->w, scale), scaledButtonSize);
 
-    if (buttonBox.w < 1 || buttonBox.h < 1)
+    if (buttonBox.w < 1)
       continue;
 
-    const auto IMAGE = buttonImage(button, FOCUSED, HOVERED, scale);
+    const auto IMAGE = buttonImage(button, FOCUSED, HOVERED, scaledButtonSize);
 
     auto color = button.bgcol;
 
@@ -879,14 +879,14 @@ void COmarchyFloatingHyprBar::renderBarButtonsText(Render::CRenderContext &ctx, 
     const auto scaledButtonSize = button.size * scale;
     const bool hovering = HOVERING == static_cast<int>(i);
     // Its image is the whole button.
-    const bool IMAGED = !!buttonImage(button, FOCUSED, i < 32 && (m_iButtonHoverState & (1u << i)), scale).texture;
+    const bool IMAGED = !!buttonImage(button, FOCUSED, i < 32 && (m_iButtonHoverState & (1u << i)), scaledButtonSize).texture;
 
     auto &iconTex = button.iconTex[static_cast<int>(std::round(scale * 100))];
     if (!IMAGED && (!iconTex || iconTex->m_texID == 0) && (!button.icon.empty() || !button.shape.empty())) {
       // render icon
       auto fgcol = button.userfg ? button.fgcol : (button.bgcol.r + button.bgcol.g + button.bgcol.b < 1) ? CHyprColor(0xFFFFFFFF) : CHyprColor(0xFF000000);
 
-      iconTex = drawButtonShape(button.shape, fgcol, button.size, scale);
+      iconTex = drawButtonShape(button.shape, fgcol, scaledButtonSize);
       const int iconFontSize = static_cast<int>(std::round(button.size * 0.62 * scale));
       if (!iconTex && !button.icon.empty() && iconFontSize >= 1 && scaledButtonSize >= 1)
         iconTex = g_pHyprRenderer->renderText(button.icon, fgcol, iconFontSize, false, "sans", static_cast<int>(std::round(scaledButtonSize)));
@@ -894,7 +894,7 @@ void COmarchyFloatingHyprBar::renderBarButtonsText(Render::CRenderContext &ctx, 
 
     if (!IMAGED && iconTex && iconTex->m_texID != 0) {
       const CBox box = scaledButtonBox(barBox, LAYOUT.visible[i].x(barBox->w, scale), scaledButtonSize);
-      if (box.w >= 1 && box.h >= 1 && (!ICONONHOVER || m_iButtonHoverState > 0)) {
+      if (box.w >= 1 && (!ICONONHOVER || m_iButtonHoverState > 0)) {
         CBox pos = {box.x + std::round((box.w - iconTex->m_size.x) / 2.0),
                     box.y + std::round((box.h - iconTex->m_size.y) / 2.0),
                     iconTex->m_size.x, iconTex->m_size.y};
