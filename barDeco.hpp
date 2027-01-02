@@ -117,6 +117,7 @@ private:
   Vector2D cursorRelativeToBar();
 
   void renderPass(Render::CRenderContext &ctx, PHLMONITOR, float const &a, float const &fadeA);
+  void squareTopCorners(Render::CRenderContext &ctx, PHLMONITOR pMonitor, float a, double rounding);
   void sampleAppColor();
   // The app's color, unless a bar_color rule overrides it.
   std::optional<CHyprColor> appColor();
