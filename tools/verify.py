@@ -835,8 +835,10 @@ end
     # With bar_color_from_app the bar takes the color along the top of the
     # window's content, and a title that would not read on it turns dark or light.
     ctl('eval', 'hl.config({ plugin = { hyprbars = { bar_color_from_app = true } } })')
+    # Opaque whatever the theme's terminal is, as blur adds noise to a see-through one.
+    opaque = ['-o', 'colors-dark.alpha=1', '-o', 'colors-light.alpha=1']
     light = spawn_client(['foot', '--app-id=omarchy-titlebars-light', '-o', 'colors-dark.background=f5e6c8', '-o', 'colors-light.background=f5e6c8',
-                          'sleep', '30'])
+                          *opaque, 'sleep', '30'])
     lw = wait_for(lambda: next((w for w in clients() if w['class'] == 'omarchy-titlebars-light'), None), 'Light client did not map')
     time.sleep(1)
     light_mid = lw['at'][0] + lw['size'][0] // 2
@@ -857,7 +859,7 @@ end
     # An app that recolors itself as it gains and loses focus takes its bar
     # along at once, with no fade or wait of the bar's own trailing behind.
     ctl('eval', 'hl.config({ animations = { enabled = true } })')
-    recolor = spawn_client(['foot', '--app-id=omarchy-titlebars-recolor', 'python3', '-c', RECOLOR_ON_FOCUS])
+    recolor = spawn_client(['foot', '--app-id=omarchy-titlebars-recolor', *opaque, 'python3', '-c', RECOLOR_ON_FOCUS])
     rw = wait_for(lambda: next((w for w in clients() if w['class'] == 'omarchy-titlebars-recolor'), None), 'Recoloring client did not map')
     # Into the far corner of the output, whatever size the nested one came up at,
     # so the light window does not cover it once focus raises that.
